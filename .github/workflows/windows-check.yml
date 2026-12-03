@@ -20,3 +20,21 @@ jobs:
       - name: Run settings and window tests
         shell: cmd
         run: tests\run.cmd
+      - name: Build an unsigned MSI for inspection
+        shell: cmd
+        run: installer\build-msi.cmd
+      - name: Verify the packaged Russian guide without installing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = @(Get-ChildItem -File 'MagicKeys-*-x64.msi')
+          if ($package.Count -ne 1) { throw 'Expected exactly one MSI.' }
+          $extract = Join-Path $env:RUNNER_TEMP 'magickeys-msi-files'
+          & 'installer\wix\wix\tools\dark.exe' -nologo -x $extract $package[0].FullName (Join-Path $env:RUNNER_TEMP 'magickeys-decompiled.wxs')
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect MSI contents.' }
+          $expected = (Get-FileHash 'MANUAL.ru.md' -Algorithm SHA256).Hash
+          $files = @(Get-ChildItem $extract -File -Recurse -Filter 'README.md')
+          if ($files.Count -ne 1 -or (Get-FileHash $files[0].FullName -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The packaged README.md does not match the full Russian guide.'
+          }
+          Write-Host "Packaged README.md matches MANUAL.ru.md (SHA-256 $expected)."

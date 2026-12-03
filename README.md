@@ -10,6 +10,8 @@ Download the x64 MSI from [GitHub Releases](https://github.com/rstrlnkv/MagicKey
 
 **About → Check now** checks for updates. Stable considers finished releases only; Dev also considers prereleases. The updater accepts only installers signed with the project's certificate. Installing Apple's keyboard driver is optional and requires separate administrator approval.
 
+See the [full user guide (Russian)](MANUAL.ru.md) for available controls and system changes.
+
 ## Build and test
 
 On Windows 11 with the .NET Framework 4.x C# compiler, use a full Git checkout:

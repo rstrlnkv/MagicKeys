@@ -198,3 +198,6 @@ if errorlevel 1 (
 ) else (
   echo Готово: %ROOT%\MagicKeys-%VERSION%-x64.msi
 )
+
+rem Both a signed build and an explicitly unsigned CI build completed successfully.
+exit /b 0

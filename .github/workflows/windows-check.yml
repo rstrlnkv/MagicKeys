@@ -1,0 +1,22 @@
+name: Windows build and tests
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build MagicKeys
+        shell: cmd
+        run: scripts\build.cmd
+      - name: Run settings and window tests
+        shell: cmd
+        run: tests\run.cmd

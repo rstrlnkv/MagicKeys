@@ -46,7 +46,7 @@ if errorlevel 1 (
 
 rem Эти три собирать нечем — они просто лежат в репозитории. Совет «соберите
 rem программу» отправил бы делать то, что не помогает.
-for %%F in ("%ROOT%\MagicKeys.ico" "%ROOT%\LICENSE" "%ROOT%\README.ru.md") do (
+for %%F in ("%ROOT%\MagicKeys.ico" "%ROOT%\LICENSE" "%ROOT%\MANUAL.ru.md") do (
   if not exist %%F (
     echo Нет файла %%F — он должен лежать в корне репозитория.
     exit /b 1
@@ -198,3 +198,6 @@ if errorlevel 1 (
 ) else (
   echo Готово: %ROOT%\MagicKeys-%VERSION%-x64.msi
 )
+
+rem Both a signed build and an explicitly unsigned CI build completed successfully.
+exit /b 0

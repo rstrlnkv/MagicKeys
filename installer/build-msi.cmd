@@ -24,6 +24,12 @@ if not defined VERSION (
   echo Не удалось прочитать версию из BuildInfo.cs.
   exit /b 1
 )
+rem The MSI version is the SemVer core, within Windows Installer numeric limits.
+powershell -NoProfile -Command "if ($env:VERSION -cmatch '\A(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})\z') { if (([int]$Matches[1] -le 255) -and ([int]$Matches[2] -le 255) -and ([int]$Matches[3] -le 65535)) { exit 0 } }; exit 1"
+if errorlevel 1 (
+  echo Refused: MSI version must be X.Y.Z without leading zeros, at most 255.255.65535.
+  exit /b 1
+)
 if not "%~1"=="" if not "%~1"=="%VERSION%" (
   echo Просят собрать %~1, а в программе версия %VERSION% — поправьте BuildInfo.cs.
   exit /b 1

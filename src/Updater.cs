@@ -9,6 +9,7 @@ using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace MagicKeys
@@ -70,6 +71,8 @@ namespace MagicKeys
             public string FileUrl;
             public string FileName;
             public bool Early;
+            public int Stage;
+            public string Iteration;
         }
 
         public static Version Current
@@ -97,22 +100,7 @@ namespace MagicKeys
                 var releases = new JavaScriptSerializer().Deserialize<List<Dictionary<string, object>>>(json);
                 if (releases == null) { error = "GitHub ответил непонятным"; return null; }
 
-                Release best = null;
-                foreach (var item in releases)
-                {
-                    Release r = Read(item);
-                    if (r == null) continue;
-                    if (Truthy(item, "draft")) continue;
-                    // Выпуск без приложенного установщика ставить нечем. Прежде такой
-                    // побеждал по версии, окно предлагало обновиться, а «Обновить»
-                    // отвечало «к этому выпуску не приложен установщик» — и кнопка
-                    // «Повторить» давала бы тот же ответ вечно, хотя предыдущий выпуск
-                    // с установщиком существует и достижим.
-                    if (String.IsNullOrEmpty(r.FileUrl)) continue;
-                    // На канале Stable ранние сборки не предлагаем.
-                    if (r.Early && channel != Settings.ChannelDev) continue;
-                    if (best == null || r.Version > best.Version) best = r;
-                }
+                Release best = SelectRelease(releases, channel);
 
                 // Отметку здесь не ставим: Check работает в стороннем потоке, а настройки
                 // правит только окно — оно же их и пишет. Раньше отметка ставилась отсюда
@@ -173,16 +161,60 @@ namespace MagicKeys
             }
         }
 
+        internal static Release SelectRelease(IEnumerable<Dictionary<string, object>> releases, string channel)
+        {
+            Release best = null;
+            foreach (var item in releases)
+            {
+                Release r = Read(item);
+                if (r == null) continue;
+                if (Truthy(item, "draft")) continue;
+                // Выпуск без приложенного установщика ставить нечем. Прежде такой
+                // побеждал по версии, окно предлагало обновиться, а «Обновить»
+                // отвечало «к этому выпуску не приложен установщик» — и кнопка
+                // «Повторить» давала бы тот же ответ вечно, хотя предыдущий выпуск
+                // с установщиком существует и достижим.
+                if (String.IsNullOrEmpty(r.FileUrl)) continue;
+                // На канале Stable ранние сборки не предлагаем.
+                if (r.Early && channel != Settings.ChannelDev) continue;
+                if (best == null || CompareReleases(r, best) > 0) best = r;
+            }
+
+            return best;
+        }
+
+        private static readonly Regex ReleaseTag = new Regex(
+            @"\Av(?<base>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-(?<stage>alpha|beta)\.(?<iteration>0|[1-9][0-9]*))?\z");
+
+        private static int CompareReleases(Release left, Release right)
+        {
+            int order = left.Version.CompareTo(right.Version);
+            if (order != 0) return order;
+            order = left.Stage.CompareTo(right.Stage);
+            if (order != 0) return order;
+            order = left.Iteration.Length.CompareTo(right.Iteration.Length);
+            return order != 0 ? order : String.CompareOrdinal(left.Iteration, right.Iteration);
+        }
+
         private static Release Read(Dictionary<string, object> item)
         {
             string tag = Text(item, "tag_name");
-            Version v = ParseVersion(tag);
-            if (v == null) return null;
+            Match match = ReleaseTag.Match(tag ?? "");
+            Version version;
+            if (!match.Success || !Version.TryParse(match.Groups["base"].Value, out version) ||
+                version.Major > 255 || version.Minor > 255 || version.Build > 65535)
+                return null;
+
+            bool early = Truthy(item, "prerelease");
+            string stage = match.Groups["stage"].Value;
+            if (stage.Length != 0 && !early) return null;
 
             var r = new Release();
             r.Tag = tag;
-            r.Version = v;
-            r.Early = Truthy(item, "prerelease");
+            r.Version = version;
+            r.Early = early;
+            r.Stage = !early ? 3 : stage == "beta" ? 2 : stage == "alpha" ? 1 : 0;
+            r.Iteration = match.Groups["iteration"].Value;
 
             object assets;
             if (item.TryGetValue("assets", out assets))
@@ -195,8 +227,12 @@ namespace MagicKeys
                         if (asset == null) continue;
                         string name = Text(asset, "name");
                         if (name == null || !name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)) continue;
+                        string address = Text(asset, "browser_download_url");
+                        Uri url;
+                        if (!Uri.TryCreate(address, UriKind.Absolute, out url) || url.Scheme != Uri.UriSchemeHttps)
+                            continue;
                         r.FileName = name;
-                        r.FileUrl = Text(asset, "browser_download_url");
+                        r.FileUrl = address;
                         break;
                     }
             }

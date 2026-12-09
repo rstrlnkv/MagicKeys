@@ -44,6 +44,27 @@ namespace MagicKeys
                   Updater.SelectRelease(new[] { UpdateItem("v0.2.5-beta.01", true), UpdateItem("v0.2.5.1", false),
                       UpdateItem("v00.2.5", false), UpdateItem("v0.2.5-rc.1", true), stable }, Settings.ChannelDev).Tag == "v0.2.4",
                   "accepted malformed tag");
+            const string mixedAssets = @"[{""tag_name"":""v0.2.4-beta.2"",""prerelease"":true,""assets"":[
+                {""name"":""DIIISPL-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/foreign.msi""},
+                {""name"":""MagicKeys-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/magickeys.msi""}]}]";
+            var mixed = new System.Web.Script.Serialization.JavaScriptSerializer()
+                .Deserialize<List<Dictionary<string, object>>>(mixedAssets);
+            var selected = Updater.SelectRelease(mixed, Settings.ChannelDev);
+            Check("A foreign MSI listed first cannot shadow the matching MagicKeys MSI",
+                  selected != null && selected.FileName == "MagicKeys-0.2.4-x64.msi" &&
+                  selected.FileUrl == "https://example.test/magickeys.msi", "wrong asset");
+
+            var wrongVersion = UpdateItem("v0.2.5", false, name: "MagicKeys-0.2.4-x64.msi");
+            Check("An MSI for a different version is skipped",
+                  Updater.SelectRelease(new[] { wrongVersion }, Settings.ChannelStable) == null, "wrong version accepted");
+            var wrongArch = UpdateItem("v0.2.5-alpha.1", true, name: "MagicKeys-0.2.5-arm64.msi");
+            Check("An MSI for a different architecture is skipped",
+                  Updater.SelectRelease(new[] { wrongArch }, Settings.ChannelDev) == null, "wrong architecture accepted");
+            var historical = UpdateItem("v0.2.3", true, name: "MagicKeys-0.2.3-x64.msi");
+            var historicalSelection = Updater.SelectRelease(new[] { historical }, Settings.ChannelDev);
+            Check("The published legacy MSI naming format is still accepted",
+                  historicalSelection != null && historicalSelection.FileName == "MagicKeys-0.2.3-x64.msi", "legacy asset lost");
+
             var noMsi = UpdateItem("v0.2.6", false);
             noMsi.Remove("assets");
             var insecure = UpdateItem("v0.2.7", false, "http://example.test/MagicKeys.msi");
@@ -54,14 +75,14 @@ namespace MagicKeys
                   "selected an unusable release");
         }
 
-        static Dictionary<string, object> UpdateItem(string tag, bool early, string url = "https://example.test/MagicKeys.msi")
+        static Dictionary<string, object> UpdateItem(string tag, bool early, string url = "https://example.test/MagicKeys.msi", string name = null)
         {
             return new Dictionary<string, object>
             {
                 { "tag_name", tag }, { "prerelease", early },
                 { "assets", new System.Collections.ArrayList
                     {
-                        new Dictionary<string, object> { { "name", "MagicKeys.msi" }, { "browser_download_url", url } }
+                        new Dictionary<string, object> { { "name", name ?? ("MagicKeys-" + tag.TrimStart('v').Split('-')[0] + "-x64.msi") }, { "browser_download_url", url } }
                     }
                 }
             };

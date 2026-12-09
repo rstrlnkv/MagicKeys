@@ -216,6 +216,7 @@ namespace MagicKeys
             r.Stage = !early ? 3 : stage == "beta" ? 2 : stage == "alpha" ? 1 : 0;
             r.Iteration = match.Groups["iteration"].Value;
 
+            string expectedAsset = "MagicKeys-" + match.Groups["base"].Value + "-x64.msi";
             object assets;
             if (item.TryGetValue("assets", out assets))
             {
@@ -226,7 +227,7 @@ namespace MagicKeys
                         var asset = a as Dictionary<string, object>;
                         if (asset == null) continue;
                         string name = Text(asset, "name");
-                        if (name == null || !name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!String.Equals(name, expectedAsset, StringComparison.Ordinal)) continue;
                         string address = Text(asset, "browser_download_url");
                         Uri url;
                         if (!Uri.TryCreate(address, UriKind.Absolute, out url) || url.Scheme != Uri.UriSchemeHttps)

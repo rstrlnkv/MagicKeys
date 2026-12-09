@@ -22,9 +22,81 @@ namespace MagicKeys
         static int _pass, _fail;
         static readonly List<string> _fails = new List<string>();
 
-        static int Main()
+        static void UpdaterReleaseSelection()
+        {
+            var legacy = UpdateItem("v0.2.4", true);
+            Check("Legacy bridge is visible on Dev", Updater.SelectRelease(new[] { legacy }, Settings.ChannelDev) != null, "missing");
+            Check("Legacy bridge is hidden on Stable", Updater.SelectRelease(new[] { legacy }, Settings.ChannelStable) == null, "visible");
+            var stable = UpdateItem("v0.2.4", false);
+            var alpha = UpdateItem("v0.2.4-alpha.99", true);
+            var beta2 = UpdateItem("v0.2.4-beta.2", true);
+            var beta10 = UpdateItem("v0.2.4-beta.10", true);
+            var early = new[] { beta2, alpha, beta10 };
+            Check("Beta sorts after alpha and numeric 10 sorts after 2",
+                  Updater.SelectRelease(early, Settings.ChannelDev).Tag == "v0.2.4-beta.10", "wrong precedence");
+            Check("Stable ignores canonical prereleases",
+                  Updater.SelectRelease(early, Settings.ChannelStable) == null, "visible");
+            Check("Stable sorts after a prerelease of the same base",
+                  Updater.SelectRelease(new[] { beta10, stable }, Settings.ChannelDev).Tag == "v0.2.4", "wrong precedence");
+            Check("Canonical prerelease requires the GitHub prerelease flag",
+                  Updater.SelectRelease(new[] { UpdateItem("v0.2.5-beta.1", false) }, Settings.ChannelDev) == null, "accepted");
+            Check("Malformed feed tags cannot win",
+                  Updater.SelectRelease(new[] { UpdateItem("v0.2.5-beta.01", true), UpdateItem("v0.2.5.1", false),
+                      UpdateItem("v00.2.5", false), UpdateItem("v0.2.5-rc.1", true), stable }, Settings.ChannelDev).Tag == "v0.2.4",
+                  "accepted malformed tag");
+            const string mixedAssets = @"[{""tag_name"":""v0.2.4-beta.2"",""prerelease"":true,""assets"":[
+                {""name"":""DIIISPL-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/foreign.msi""},
+                {""name"":""MagicKeys-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/magickeys.msi""}]}]";
+            var mixed = new System.Web.Script.Serialization.JavaScriptSerializer()
+                .Deserialize<List<Dictionary<string, object>>>(mixedAssets);
+            var selected = Updater.SelectRelease(mixed, Settings.ChannelDev);
+            Check("A foreign MSI listed first cannot shadow the matching MagicKeys MSI",
+                  selected != null && selected.FileName == "MagicKeys-0.2.4-x64.msi" &&
+                  selected.FileUrl == "https://example.test/magickeys.msi", "wrong asset");
+
+            var wrongVersion = UpdateItem("v0.2.5", false, name: "MagicKeys-0.2.4-x64.msi");
+            Check("An MSI for a different version is skipped",
+                  Updater.SelectRelease(new[] { wrongVersion }, Settings.ChannelStable) == null, "wrong version accepted");
+            var wrongArch = UpdateItem("v0.2.5-alpha.1", true, name: "MagicKeys-0.2.5-arm64.msi");
+            Check("An MSI for a different architecture is skipped",
+                  Updater.SelectRelease(new[] { wrongArch }, Settings.ChannelDev) == null, "wrong architecture accepted");
+            var historical = UpdateItem("v0.2.3", true, name: "MagicKeys-0.2.3-x64.msi");
+            var historicalSelection = Updater.SelectRelease(new[] { historical }, Settings.ChannelDev);
+            Check("The published legacy MSI naming format is still accepted",
+                  historicalSelection != null && historicalSelection.FileName == "MagicKeys-0.2.3-x64.msi", "legacy asset lost");
+
+            var noMsi = UpdateItem("v0.2.6", false);
+            noMsi.Remove("assets");
+            var insecure = UpdateItem("v0.2.7", false, "http://example.test/MagicKeys.msi");
+            var draft = UpdateItem("v0.2.8", false);
+            draft["draft"] = true;
+            Check("Drafts and releases without a usable MSI are skipped",
+                  Updater.SelectRelease(new[] { noMsi, insecure, draft, stable }, Settings.ChannelStable).Tag == "v0.2.4",
+                  "selected an unusable release");
+        }
+
+        static Dictionary<string, object> UpdateItem(string tag, bool early, string url = "https://example.test/MagicKeys.msi", string name = null)
+        {
+            return new Dictionary<string, object>
+            {
+                { "tag_name", tag }, { "prerelease", early },
+                { "assets", new System.Collections.ArrayList
+                    {
+                        new Dictionary<string, object> { { "name", name ?? ("MagicKeys-" + tag.TrimStart('v').Split('-')[0] + "-x64.msi") }, { "browser_download_url", url } }
+                    }
+                }
+            };
+        }
+
+        static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
+            UpdaterReleaseSelection();
+            if (args.Length == 1 && args[0] == "--updater-only")
+            {
+                Console.WriteLine("Updater checks: " + _pass + " passed, " + _fail + " failed");
+                return _fail == 0 ? 0 : 1;
+            }
 
             // Стенд собирается в папку программы: раскладки программа ищет рядом с собой,
             // и собранный на стороне он не нашёл бы ни одной.

@@ -20,6 +20,16 @@ if not exist "%SRC%\BuildInfo.g.cs" call "%ROOT%\scripts\build.cmd" >nul
   /out:"%ROOT%\MagicKeys.Tests.exe" %REFS% %CODE% "%~dp0SettingsTests.cs"
 if errorlevel 1 exit /b 1
 
+if /i "%~1"=="--updater-only" (
+  "%ROOT%\MagicKeys.Tests.exe" --updater-only
+  if errorlevel 1 (
+    del "%ROOT%\MagicKeys.Tests.exe" >nul 2>&1
+    exit /b 1
+  )
+  del "%ROOT%\MagicKeys.Tests.exe" >nul 2>&1
+  exit /b 0
+)
+
 "%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /main:MagicKeys.WindowTests ^
   /out:"%ROOT%\MagicKeys.WindowTests.exe" %REFS% %CODE% "%~dp0WindowTests.cs"
 if errorlevel 1 exit /b 1

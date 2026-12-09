@@ -7,11 +7,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-10
+
 ### Fixed
 
 - The Apple driver setup button restores MagicKeys assignments for F14–F16 on affected keyboards.
 - Update checks recognize SemVer alpha and beta releases on the Dev channel and still recognize existing release tags.
-
 
 ## [0.2.3] - 2026-11-13
 

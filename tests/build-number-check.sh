@@ -6,7 +6,7 @@ src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
-git init -q -b main repo
+git init -q -b stable repo
 git init -q --bare remote
 cd repo
 git config user.name Fixture
@@ -16,11 +16,11 @@ cp "$src/scripts/build-number.sh" scripts/
 git add -- scripts/build-number.sh
 git commit -qm base
 git remote add origin "$tmp/remote"
-git push -q origin main
+git push -q origin stable
 git switch -qc beta
 git commit -qm beta --allow-empty
 git push -q origin beta
-git switch -qc dev main
+git switch -qc dev stable
 git commit -qm dev --allow-empty
 git push -q origin dev
 git switch -qc feature

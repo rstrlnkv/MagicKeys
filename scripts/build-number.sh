@@ -19,7 +19,7 @@ grafts=$(g rev-parse --git-path info/grafts)
 [[ ! -s "$grafts" ]] || fail 'grafts are present'
 
 GIT_TERMINAL_PROMPT=0 g fetch --quiet --prune --tags origin || fail 'failed to fetch origin'
-refs=(refs/remotes/origin/dev refs/remotes/origin/beta refs/remotes/origin/main)
+refs=(refs/remotes/origin/dev refs/remotes/origin/beta refs/remotes/origin/stable)
 for ref in "${refs[@]}"; do
   g rev-parse --verify --quiet "$ref^{commit}" >/dev/null || fail "missing $ref"
 done

@@ -1,4 +1,4 @@
-name: Check interrupted MSI upgrades in disposable Windows VMs
+name: Verify the integrated dev tree and retest MSI recovery
 on:
   push:
     branches: ['ai/magickeys-test-rollback']
@@ -14,15 +14,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        base: ['0.2.4', '0.3.0']
-        test: ['cancel-early', 'cancel-remove', 'cancel-gap', 'cancel-files', 'cancel-defaults', 'cancel-restore', 'exit-remove', 'exit-gap', 'exit-files']
+        base: ['0.3.0']
+        test: ['cancel-restore', 'exit-gap']
     env:
       BASE: ${{ matrix.base }}
       TEST: ${{ matrix.test }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 0b92e98b86bef26919875e144a1e2188b0091b41
+          ref: dev
           fetch-depth: 0
           persist-credentials: false
       - name: Confirm exact candidate and disposable environment
@@ -32,11 +32,29 @@ jobs:
               $env:MAGICKEYS_BUILD_METADATA -or $env:MAGICKEYS_SIGN_THUMBPRINT ) { throw 'Expected an unsigned hosted build' }
           $pin = (Get-Content -Raw -LiteralPath 'installer\sign.thumbprint').Trim()
           if ($pin -notmatch '^[A-Fa-f0-9]{40}$' -or (Test-Path "Cert:\CurrentUser\My\$pin") -or (Test-Path "Cert:\LocalMachine\My\$pin")) { throw 'Expected a clean runner without the signing certificate' }
-          if ((git rev-parse HEAD) -ne '0b92e98b86bef26919875e144a1e2188b0091b41' -or (git rev-parse 'HEAD^{tree}') -ne '34f16aa74ad05ce3bb37fc0dc0d83d4736dd90e4' -or (git status --porcelain)) { throw 'Unexpected source tree' }
+          $env:GIT_NO_REPLACE_OBJECTS = '1'
+          function Confirm-Source {
+              if ((git symbolic-ref --quiet HEAD) -ne 'refs/heads/dev' -or
+                  (git rev-parse HEAD) -ne 'ca8769f82ff79ada7240025be6f72b8611ad1b1d' -or
+                  (git rev-parse 'HEAD^{tree}') -ne '34f16aa74ad05ce3bb37fc0dc0d83d4736dd90e4' -or
+                  (git rev-parse 'HEAD^1') -ne '9171f254d2d188c03d72bfd0fc5123d4e482efc4' -or
+                  (git rev-parse 'HEAD^2') -ne '0b92e98b86bef26919875e144a1e2188b0091b41' -or
+                  (git status --porcelain)) { throw 'Unexpected merge or source tree' }
+          }
+          Confirm-Source
+          $live = git ls-remote --refs --exit-code origin refs/heads/dev
+          if ($LASTEXITCODE -ne 0 -or $live -cne ('ca8769f82ff79ada7240025be6f72b8611ad1b1d' + [char]9 + 'refs/heads/dev')) { throw 'Unexpected origin/dev tip' }
+          Confirm-Source
+          git diff --exit-code '0b92e98b86bef26919875e144a1e2188b0091b41' HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'The tested and integrated trees differ' }
+          Write-Host "PROBE confirmed live dev and clean checkout at ca8769f82ff79ada7240025be6f72b8611ad1b1d with tree 34f16aa74ad05ce3bb37fc0dc0d83d4736dd90e4"
           git show --no-patch --format='%H %T'
       - name: Build test executable
         shell: cmd
         run: scripts\build.cmd
+      - name: Run application and window tests from dev
+        shell: cmd
+        run: tests\run.cmd
       - name: Build local unsigned MSI
         shell: cmd
         run: installer\build-msi.cmd 0.3.1

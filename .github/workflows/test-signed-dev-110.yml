@@ -1,0 +1,36 @@
+name: Verify the signed DEV installer before publication
+on:
+  push:
+    branches: ['ai/magickeys-031-signed-110']
+permissions:
+  contents: read
+jobs:
+  readback:
+    if: github.repository == 'rstrlnkv/MagicKeys'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and hash the staged installer on a disposable VM
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-031-signed-110' -or $env:GITHUB_REPOSITORY -ne 'rstrlnkv/MagicKeys') { throw 'Isolated Windows jobs only' }
+          $handler = [Net.Http.HttpClientHandler]::new()
+          $handler.AllowAutoRedirect = $false
+          $client = [Net.Http.HttpClient]::new($handler)
+          try {
+              $client.DefaultRequestHeaders.UserAgent.ParseAdd('MagicKeys-Verification')
+              $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $env:GH_TOKEN)
+              $client.DefaultRequestHeaders.Accept.ParseAdd('application/octet-stream')
+              $res = $client.GetAsync('https://api.github.com/repos/rstrlnkv/MagicKeys/releases/assets/874476233').GetAwaiter().GetResult()
+              if ([int]$res.StatusCode -ne 302) { throw "Asset redirect not available. HTTP $([int]$res.StatusCode)" }
+              $uri = $res.Headers.Location
+              if ($uri.Scheme -cne 'https' -or $uri.Host -notin @('release-assets.githubusercontent.com','objects.githubusercontent.com')) { throw 'Unexpected asset host' }
+              [IO.File]::WriteAllText("$env:RUNNER_TEMP\asset-location.txt",$uri.AbsoluteUri)
+          } finally { $client.Dispose() }
+          $msi = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys-0.3.1-x64.msi'
+          try { Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $msi } catch { throw 'Download failed' }
+          if ((Get-FileHash -LiteralPath $msi).Hash -cne '82FF3FEE06DBB40A174AA66333D6D69DFE6D5F58A854F90E1F75B046FABECA60') { throw 'Unsigned or unexpected download' }
+          Write-Host 'PROBE draft asset exact SHA256 82FF3FEE06DBB40A174AA66333D6D69DFE6D5F58A854F90E1F75B046FABECA60'

@@ -3361,7 +3361,7 @@ namespace MagicKeys
             {
                 string error;
                 string path = Updater.Download(release, out error);
-                if (path != null) Updater.Install(path, out error);
+                if (path != null) Updater.Install(path, release, _s.UpdateChannel, out error);
 
                 ToWindow(delegate
                 {

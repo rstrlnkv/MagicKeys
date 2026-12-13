@@ -172,7 +172,8 @@ namespace MagicKeys
                 // с установщиком существует и достижим.
                 if (String.IsNullOrEmpty(r.FileUrl)) continue;
                 // На канале Stable ранние сборки не предлагаем.
-                if (r.Channel != BuildChannel.Stable && channel != Settings.ChannelDev) continue;
+                if (!WindowsDelivery.ReleasePolicy.AllowsMsi(r.Tag, r.Channel != BuildChannel.Stable,
+                                                             channel == Settings.ChannelDev, true)) continue;
                 if (best == null || CompareReleases(r, best) > 0) best = r;
             }
 
@@ -182,7 +183,7 @@ namespace MagicKeys
         private static readonly Regex ReleaseTag = new Regex(
             @"\Av(?<base>[0-9]+\.[0-9]+\.[0-9]+)(?:-(?<stage>alpha|beta)\.(?<iteration>[1-9][0-9]*))?\z");
 
-        private static int CompareReleases(Release left, Release right)
+        internal static int CompareReleases(Release left, Release right)
         {
             int order = left.Version.CompareTo(right.Version);
             if (order != 0) return order;
@@ -192,7 +193,7 @@ namespace MagicKeys
             return order != 0 ? order : String.CompareOrdinal(left.Iteration, right.Iteration);
         }
 
-        private static Release Read(Dictionary<string, object> item)
+        internal static Release Read(Dictionary<string, object> item)
         {
             object draft, prerelease;
             if (item == null || !item.TryGetValue("draft", out draft) || !(draft is bool) || (bool)draft ||
@@ -351,10 +352,8 @@ namespace MagicKeys
 
         internal static bool MatchesPackage(Version installed, Version selected, string productVersion, string upgradeCode)
         {
-            Guid family;
             return installed != null && selected != null && selected > installed &&
-                   BuildInfo.ProductVersion(productVersion) == selected &&
-                   Guid.TryParse(upgradeCode, out family) && family == new Guid(BuildInfo.UpgradeCode);
+                   WindowsDelivery.ReleasePolicy.MatchesMsi(selected, productVersion, upgradeCode, BuildInfo.UpgradeCode);
         }
 
         private static string MsiProperty(uint database, string name)
@@ -522,11 +521,21 @@ namespace MagicKeys
         /// Запустить установщик и выйти. Дальше работает он: закрывает эту копию,
         /// заменяет файлы и запускает программу заново.
         /// </summary>
-        public static bool Install(string msiPath, out string error)
+        public static bool Install(string msiPath, Release release, string channel, out string error)
         {
             error = null;
             try
             {
+                // Recheck the still-held payload immediately before Windows takes over.
+                if (release == null || _held == null || _held.Name != msiPath ||
+                    !WindowsDelivery.ReleasePolicy.AllowsMsi(release.Tag, release.Channel != BuildChannel.Stable,
+                                                             channel == Settings.ChannelDev, true) ||
+                    SignatureProblem(msiPath) != null || !CheckPackage(msiPath, Current, release.Version))
+                {
+                    Unhold();
+                    error = "Не удалось подтвердить обновление. Повторите проверку.";
+                    return false;
+                }
                 // Полный путь обязателен. По голому имени ShellExecute ищет и в текущем
                 // каталоге тоже, а он у программы бывает чужим — из «Загрузок», из консоли,
                 // из автозапуска. Подставленный туда msiexec.exe получил бы уже скачанный

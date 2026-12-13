@@ -25,7 +25,7 @@ namespace MagicKeys
     /// <summary>Версия EXE и MSI. Номер, ID и канал добавляет build.cmd в BuildInfo.g.cs.</summary>
     internal static partial class BuildInfo
     {
-        public const string Version = "0.2.4";
+        public const string Version = "0.3.0";
         public const string UpgradeCode = "A32F9840-B221-44E1-85E5-02D76E790FA2";
 
         internal static Version ProductVersion(string value)

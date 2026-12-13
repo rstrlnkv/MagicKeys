@@ -1714,6 +1714,32 @@ namespace MagicKeys
                   "вылезло " + spilled + ", первая — " + firstSpill);
         }
 
+        static bool MatchesChangelog(string text, string version, BuildChannel channel)
+        {
+            var entries = Changelog.Parse(text);
+            if (entries.Count == 0) return false;
+            // Единственный ранний выпуск с собственной датой — переходной 0.2.4.
+            if (channel == BuildChannel.Stable || version == "0.2.4")
+                return entries[0].Version == version;
+
+            Version latest = BuildInfo.ProductVersion(entries[0].Version);
+            Version current = BuildInfo.ProductVersion(version);
+            if (latest == null || current == null || current <= latest) return false;
+
+            bool pending = false;
+            foreach (string raw in text.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("## ", StringComparison.Ordinal))
+                {
+                    if (pending || line != "## [Unreleased]") return false;
+                    pending = true;
+                }
+                if (pending && line.StartsWith("- ", StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// Чейнджлог разбирается и читается человеком.
         ///
@@ -1760,9 +1786,9 @@ namespace MagicKeys
             // Выпуски у них одни и те же, иначе окно расскажет не то, что страница проекта.
             string ru = "", en = "";
             foreach (ChangelogEntry e in entries) ru += e.Version + " " + e.Date + "; ";
-            if (File.Exists(english))
-                foreach (ChangelogEntry e in Changelog.Parse(File.ReadAllText(english, Encoding.UTF8)))
-                    en += e.Version + " " + e.Date + "; ";
+            string englishText = File.Exists(english) ? File.ReadAllText(english, Encoding.UTF8) : "";
+            foreach (ChangelogEntry e in Changelog.Parse(englishText))
+                en += e.Version + " " + e.Date + "; ";
             Check("выпуски в CHANGELOG.md и CHANGELOG.ru.md те же", ru == en, "ru: " + ru + " en: " + en);
 
             int nameless = 0, dateless = 0, empty = 0, badBadge = 0;
@@ -1787,12 +1813,24 @@ namespace MagicKeys
             Check("бейдж у каждой строки — NEW, FIX или UPD", badBadge == 0,
                   "чужих " + badBadge + ", первая — " + firstBad);
 
-            // Самая свежая запись обязана совпасть с версией программы: иначе человек,
-            // который только что обновился, откроет окно и своей версии в нём не найдёт.
-            Check("свежий выпуск — это версия программы",
-                  entries.Count > 0 && entries[0].Version == BuildInfo.Version,
-                  "в чейнджлоге " + (entries.Count > 0 ? entries[0].Version : "—") +
-                  ", в программе " + BuildInfo.Version);
+            const string history = "## [0.2.4] - 2026-12-10\n\n### Fixed\n\n- Bridge\n";
+            const string pending = "## [Unreleased]\n\n### Changed\n\n- New ID\n\n";
+            Check("DEV после 0.2.4 берёт изменения из Unreleased",
+                  MatchesChangelog(pending + history, "0.3.0", BuildChannel.Dev), "нет записи о будущей версии");
+            Check("пустой Unreleased и датированный DEV не подходят",
+                  !MatchesChangelog("## [Unreleased]\n\n" + history, "0.3.0", BuildChannel.Dev) &&
+                  !MatchesChangelog(pending + history.Replace("0.2.4", "0.3.0"), "0.3.0", BuildChannel.Dev),
+                  "пропущен пустой раздел или дата у ранней сборки");
+            Check("Stable и переходной DEV требуют свою датированную запись",
+                  MatchesChangelog(pending + history, "0.2.4", BuildChannel.Dev) &&
+                  !MatchesChangelog(pending + history.Replace("0.2.4", "0.2.3"), "0.2.4", BuildChannel.Dev) &&
+                  MatchesChangelog(pending + history, "0.2.4", BuildChannel.Stable) &&
+                  !MatchesChangelog(pending + history, "0.3.0", BuildChannel.Stable),
+                  "версия не совпала с последней датированной записью");
+            Check("обе версии журнала соответствуют каналу сборки",
+                  MatchesChangelog(text, BuildInfo.Version, BuildInfo.Channel) &&
+                  MatchesChangelog(englishText, BuildInfo.Version, BuildInfo.Channel),
+                  BuildInfo.Channel + " " + BuildInfo.Version);
 
             // Длина строки. Чейнджлог читает человек, а не разработчик: строка говорит,
             // ЧТО он получит, и не рассказывает, как это устроено внутри. Первая

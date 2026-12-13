@@ -1,0 +1,96 @@
+name: Verify the signed MagicKeys 0.3.0 DEV update
+
+on:
+  push:
+    branches: [ai/magickeys-verify-dev-108]
+
+permissions: {}
+
+jobs:
+  signed-update:
+    if: github.repository == 'rstrlnkv/MagicKeys'
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - name: Install 0.2.4 and use its live updater
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
+              $env:GITHUB_REPOSITORY -ne 'rstrlnkv/MagicKeys' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-verify-dev-108' -or
+              $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_ACTIONS -ne 'true' -or ![Environment]::Is64BitProcess) {
+              throw 'Only run on the dedicated GitHub-hosted Windows job.'
+          }
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          $settings = Join-Path $env:APPDATA 'MagicKeys\settings.xml'
+          $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+          $old = "$uninstall\{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}"
+          $new = "$uninstall\{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}"
+          foreach ($p in @((Split-Path $exe), (Split-Path $settings), $old, $new, 'HKLM:\SOFTWARE\MagicKeys')) {
+              if (Test-Path -LiteralPath $p) { throw 'Unexpected previous installation or user data.' }
+          }
+          $bridge = Join-Path $env:RUNNER_TEMP 'MagicKeys-0.2.4-x64.msi'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/rstrlnkv/MagicKeys/releases/download/v0.2.4/MagicKeys-0.2.4-x64.msi' -OutFile $bridge
+          if ((Get-FileHash $bridge).Hash -ne 'A3A5654DEC434638F1ACA97560F564AFC4C196E888DD5190E42A897E96050C0C') { throw 'Bridge MSI mismatch' }
+          $install = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -PassThru -WindowStyle Hidden -ArgumentList (
+              '/i "{0}" /qn /norestart INSTALLSHORTCUT=0' -f $bridge)
+          if ($install.ExitCode -ne 0 -or (Get-ItemProperty $old).DisplayVersion -ne '0.2.4' -or
+              (Get-FileHash $exe).Hash -ne '55F3188C1CD920DA4BDAB57A42B0BBE8B23154EAF0E7627B7C3FF0FE9193871C') { throw 'Bridge installation mismatch' }
+          $app = [Reflection.Assembly]::LoadFile($exe)
+          $s = [Activator]::CreateInstance($app.GetType('MagicKeys.Settings', $true))
+          $s.UpdateChannel = 'dev'
+          $s.MediaFirst = $false
+          $s.FKeys[0] = 'key.delete'
+          $s.Save()
+          $before = (Get-FileHash $settings).Hash
+          Write-Host "Installed the public bridge 0.2.4 and saved synthetic settings $before"
+          $u = $app.GetType('MagicKeys.Updater', $true)
+          $flags = [Reflection.BindingFlags]'Public,Static'
+          $check = $u.GetMethod('Check', $flags)
+          $arguments = [object[]]@('stable', $null)
+          $stable = $check.Invoke($null, $arguments)
+          # Match the Russian 'no stable releases' response in an ASCII Windows PowerShell script.
+          if ($stable -or !$u::Checked -or $arguments[1] -notmatch '\u0441\u0442\u0430\u0431\u0438\u043b\u044c\u043d\u043e\u0433\u043e') { throw "Unexpected Stable result $($arguments[1])" }
+          $arguments = [object[]]@($s.UpdateChannel, $null)
+          $offer = $check.Invoke($null, $arguments)
+          if ($offer.Tag -cne 'v0.3.0-alpha.1' -or !$offer.Early -or $offer.FileUrl -cne 'https://github.com/rstrlnkv/MagicKeys/releases/download/v0.3.0-alpha.1/MagicKeys-0.3.0-x64.msi') {
+              throw "Unexpected Dev result $($offer.Tag) $($arguments[1])"
+          }
+          Write-Host "Live Check from 0.2.4 selected $($offer.Tag) on Dev only"
+          $arguments = [object[]]@($offer, $null)
+          $downloaded = $u.GetMethod('Download', $flags).Invoke($null, $arguments)
+          if (!$downloaded) { throw "Updater.Download failed $($arguments[1])" }
+          $hash = (Get-FileHash -LiteralPath $downloaded).Hash
+          if ($hash -ne '227FDE61DC608AE0F885489F32EDBB6A6DC3965C939D5DF83D91D4A2BBA28A5C') { throw 'Candidate hash mismatch' }
+          Write-Host "0.2.4 downloaded and accepted the signed MSI $hash"
+          $arguments = [object[]]@($downloaded, $null)
+          if (!$u.GetMethod('Install', $flags).Invoke($null, $arguments)) { throw "Updater.Install failed $($arguments[1])" }
+          Write-Host 'Updater.Install started Windows Installer. Exiting the old process to release its files.'
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\before.sha256", $before)
+      - name: Verify the signed executable and saved settings
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          $settings = Join-Path $env:APPDATA 'MagicKeys\settings.xml'
+          $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+          $old = "$uninstall\{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}"
+          $new = "$uninstall\{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}"
+          $deadline = (Get-Date).AddSeconds(100)
+          do {
+              Start-Sleep -Seconds 2
+              $ready = (Test-Path $new) -and !(Test-Path $old) -and (Test-Path $exe)
+          } until ($ready -or (Get-Date) -ge $deadline)
+          if (!$ready -or (Get-ItemProperty $new).DisplayVersion -ne '0.3.0' -or
+              (Get-FileHash $exe).Hash -ne '35C3118E80C7005D1918F4AF1B9D3BAA02D4AF3DBF8C08D23F986D71EA5B1953') { throw 'Signed upgrade did not replace 0.2.4' }
+          $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
+          if ((Get-FileHash $settings).Hash -ne $before -or (Get-ItemProperty 'HKLM:\SOFTWARE\MagicKeys').ShortcutChoice -ne '0') {
+              throw 'User profile or shortcut choice changed'
+          }
+          $app = [Reflection.Assembly]::LoadFile($exe)
+          $b = $app.GetType('MagicKeys.BuildInfo', $true)
+          if ($b::Number -cne '108' -or $b::BuildIdentifier -cne '003A108b' -or $b::Channel.ToString() -cne 'Dev') { throw 'Wrong build' }
+          $type = $app.GetType('MagicKeys.Settings', $true)
+          $read = $type::Load()
+          if ($read.UpdateChannel -ne 'dev' -or $read.MediaFirst -or $read.FKeys[0] -ne 'key.delete') { throw 'Profile read failed' }
+          Write-Host "PASS signed 0.2.4 -> 0.3.0 DEV 003A108b. Exact installed EXE. Old product removed. F1, Dev, shortcut and profile $before retained."

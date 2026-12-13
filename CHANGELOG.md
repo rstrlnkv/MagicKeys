@@ -7,6 +7,14 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- About shows the build ID and a DEV or BETA badge for early builds. Changing the update channel leaves the installed build label unchanged.
+
+### Fixed
+
+- Update checks include older pages of GitHub releases and verify the signed installer's product and version before starting it.
+
 ## [0.2.4] - 2026-12-10
 
 ### Fixed

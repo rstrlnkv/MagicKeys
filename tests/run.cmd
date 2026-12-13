@@ -13,11 +13,15 @@ set SRC=%ROOT%\src
 set REFS=/r:System.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Web.Extensions.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll /r:"%NETDIR%\System.Xaml.dll" /r:"%WPF%\WindowsBase.dll" /r:"%WPF%\PresentationCore.dll" /r:"%WPF%\PresentationFramework.dll"
 set CODE="%SRC%\BuildInfo.cs" "%SRC%\BuildInfo.g.cs" "%SRC%\Updater.cs" "%SRC%\Diag.cs" "%SRC%\Iconography.cs" "%SRC%\Native.cs" "%SRC%\Models.cs" "%SRC%\AppleDriver.cs" "%SRC%\AppleDriverSetup.cs" "%SRC%\KeyWatch.cs" "%SRC%\KeyboardBattery.cs" "%SRC%\AppleLayout.cs" "%SRC%\Input.cs" "%SRC%\MacKeys.cs" "%SRC%\Actions.cs" "%SRC%\Brightness.cs" "%SRC%\Settings.cs" "%SRC%\Devices.cs" "%SRC%\Elevated.cs" "%SRC%\KeyboardArt.cs" "%SRC%\KeyboardGlyphs.cs" "%SRC%\Changelog.cs" "%SRC%\ChangelogWindow.cs" "%SRC%\Engine.cs" "%SRC%\Theme.cs" "%SRC%\Fluent.cs" "%SRC%\Osd.cs" "%SRC%\MainWindow.cs" "%SRC%\App.cs"
 
-rem Версия собирается сборкой программы: без неё стенду нечего компилировать.
-if not exist "%SRC%\BuildInfo.g.cs" call "%ROOT%\scripts\build.cmd" >nul
+rem Проверяем метаданные собранной программы. Не пересобираем выпуск с тем же номером.
+findstr /c:"BuildIdentifier" "%SRC%\BuildInfo.g.cs" >nul 2>nul
+if errorlevel 1 (
+  set "MAGICKEYS_BUILD_METADATA="
+  call "%ROOT%\scripts\build.cmd" || exit /b 1
+)
 
-"%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /main:MagicKeys.SettingsTests ^
-  /out:"%ROOT%\MagicKeys.Tests.exe" %REFS% %CODE% "%~dp0SettingsTests.cs"
+"%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /define:MAGICKEYS_TESTS /main:MagicKeys.SettingsTests ^
+  /out:"%ROOT%\MagicKeys.Tests.exe" %REFS% %CODE% "%ROOT%\tools\BuildMetadata.cs" "%~dp0SettingsTests.cs"
 if errorlevel 1 exit /b 1
 
 if /i "%~1"=="--updater-only" (
@@ -30,7 +34,7 @@ if /i "%~1"=="--updater-only" (
   exit /b 0
 )
 
-"%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /main:MagicKeys.WindowTests ^
+"%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /define:MAGICKEYS_TESTS /main:MagicKeys.WindowTests ^
   /out:"%ROOT%\MagicKeys.WindowTests.exe" %REFS% %CODE% "%~dp0WindowTests.cs"
 if errorlevel 1 exit /b 1
 

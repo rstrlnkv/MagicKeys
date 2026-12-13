@@ -1,6 +1,6 @@
 @echo off
 chcp 65001>nul
-setlocal
+setlocal DisableDelayedExpansion
 set NETDIR=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
 if not exist "%NETDIR%\csc.exe" set NETDIR=%WINDIR%\Microsoft.NET\Framework\v4.0.30319
 if not exist "%NETDIR%\csc.exe" (
@@ -11,14 +11,36 @@ set WPF=%NETDIR%\WPF
 for %%R in ("%~dp0..") do set ROOT=%%~fR
 set SRC=%ROOT%\src
 
-rem Номер сборки — число коммитов. Он растёт сам, не требует ведения вручную и
-rem не разъезжается с версией: версия говорит «что это», номер — «какая по счёту».
-rem Файл создаётся при каждой сборке и в репозиторий не попадает; без git номер 0.
-set BUILD=0
-for /f "delims=" %%I in ('git -C "%ROOT%" rev-list --count HEAD 2^>nul') do set BUILD=%%I
-
-> "%SRC%\BuildInfo.g.cs" echo // Создаётся build.cmd при каждой сборке. Править незачем.
->> "%SRC%\BuildInfo.g.cs" echo namespace MagicKeys { internal static partial class BuildInfo { public const string Number = "%BUILD%"; } }
+rem Для выпуска MAGICKEYS_BUILD_METADATA указывает на JSON подтверждённого номера.
+rem Обычная сборка работает и без Git. Архиву исходников не нужна история родительской папки.
+set "MK_BRANCH="
+set "MK_SOURCE="
+set "MK_COUNT=0"
+set "MK_SHALLOW="
+if exist "%ROOT%\.git" (
+  for /f "delims=" %%I in ('git -C "%ROOT%" symbolic-ref --quiet --short HEAD 2^>nul') do set "MK_BRANCH=%%I"
+  for /f "delims=" %%I in ('git -C "%ROOT%" rev-parse --verify HEAD 2^>nul') do set "MK_SOURCE=%%I"
+  for /f "delims=" %%I in ('git --no-replace-objects -C "%ROOT%" rev-list --count HEAD 2^>nul') do set "MK_COUNT=%%I"
+  if defined MAGICKEYS_BUILD_METADATA for /f %%I in ('git -C "%ROOT%" rev-parse --is-shallow-repository') do set "MK_SHALLOW=%%I"
+)
+if defined MAGICKEYS_BUILD_METADATA (
+  if not "%MK_SHALLOW%"=="false" (
+    echo Для выпуска нужна полная история Git.
+    exit /b 1
+  )
+  git --no-replace-objects -C "%ROOT%" diff --quiet HEAD --
+  if errorlevel 1 (
+    echo Для выпуска нужны исходники без изменений.
+    exit /b 1
+  )
+)
+set "TOOL=%TEMP%\MagicKeys-BuildMetadata-%RANDOM%-%RANDOM%.exe"
+"%NETDIR%\csc.exe" /nologo /target:exe /codepage:65001 /out:"%TOOL%" /r:System.Web.Extensions.dll ^
+  "%SRC%\BuildInfo.cs" "%ROOT%\tools\BuildMetadata.cs" || exit /b 1
+"%TOOL%" "%SRC%\BuildInfo.g.cs"
+set "RC=%errorlevel%"
+del "%TOOL%" >nul 2>&1
+if not "%RC%"=="0" exit /b 1
 
 "%NETDIR%\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 ^
   /out:"%ROOT%\MagicKeys.exe" /win32icon:"%ROOT%\MagicKeys.ico" ^

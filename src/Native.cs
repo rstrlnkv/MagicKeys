@@ -582,6 +582,25 @@ namespace MagicKeys
             finally { ReleaseDC(IntPtr.Zero, dc); }
         }
 
+        // ---- чтение свойств MSI без запуска установщика ----
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        public static extern uint MsiOpenDatabase(string path, IntPtr mode, out uint database);
+
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        public static extern uint MsiDatabaseOpenView(uint database, string query, out uint view);
+
+        [DllImport("msi.dll")]
+        public static extern uint MsiViewExecute(uint view, uint record);
+
+        [DllImport("msi.dll")]
+        public static extern uint MsiViewFetch(uint view, out uint record);
+
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        public static extern uint MsiRecordGetString(uint record, uint field, System.Text.StringBuilder value, ref uint length);
+
+        [DllImport("msi.dll")]
+        public static extern uint MsiCloseHandle(uint handle);
+
         // ---- подпись Authenticode ----
         public static readonly Guid WINTRUST_ACTION_GENERIC_VERIFY_V2 =
             new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");

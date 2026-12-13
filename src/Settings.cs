@@ -408,6 +408,10 @@ namespace MagicKeys
 
         // ---------- хранение ----------
 
+#if MAGICKEYS_TESTS
+        internal static readonly string TestFolder = Path.Combine(Path.GetTempPath(), "MagicKeys-" + Guid.NewGuid().ToString("N"));
+        public static string Folder { get { return TestFolder; } }
+#else
         public static string Folder
         {
             get
@@ -416,6 +420,7 @@ namespace MagicKeys
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MagicKeys");
             }
         }
+#endif
 
         public static string FilePath { get { return Path.Combine(Folder, "settings.xml"); } }
 

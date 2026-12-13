@@ -70,18 +70,13 @@ namespace MagicKeys
             public string Tag;
             public string FileUrl;
             public string FileName;
-            public bool Early;
-            public int Stage;
+            public BuildChannel Channel;
             public string Iteration;
         }
 
         public static Version Current
         {
-            get
-            {
-                Version parsed = ParseVersion(BuildInfo.Version);
-                return parsed != null ? parsed : new Version(0, 0, 0, 0);
-            }
+            get { return BuildInfo.ProductVersion(BuildInfo.Version); }
         }
 
         // ------------------------------------------------------------------ проверка
@@ -92,36 +87,38 @@ namespace MagicKeys
         /// </summary>
         public static Release Check(string channel, out string error)
         {
+            return Check(channel, Current, page => Fetch("https://api.github.com/repos/" + Owner + "/" + Repo +
+                         "/releases?per_page=" + PageSize + "&page=" + page), out error);
+        }
+
+        private const int PageSize = 20;
+
+        internal static Release Check(string channel, Version installed, Func<int, string> fetch, out string error)
+        {
             error = null;
+            Checked = false;
             try
             {
-                string json = Fetch("https://api.github.com/repos/" + Owner + "/" + Repo +
-                                    "/releases?per_page=20");
-                var releases = new JavaScriptSerializer().Deserialize<List<Dictionary<string, object>>>(json);
-                if (releases == null) { error = "GitHub ответил непонятным"; return null; }
-
-                Release best = SelectRelease(releases, channel);
+                var json = new JavaScriptSerializer();
+                Release best = null;
+                for (int page = 1; ; page++)
+                {
+                    // Дата публикации не определяет порядок версий. Ранние выпуски
+                    // могут вытеснить все стабильные с первой страницы.
+                    var releases = json.Deserialize<List<object>>(fetch(page));
+                    if (releases == null) { error = "GitHub ответил непонятным"; return null; }
+                    Release candidate = SelectRelease(releases, channel);
+                    if (candidate != null && (best == null || CompareReleases(candidate, best) > 0)) best = candidate;
+                    if (releases.Count < PageSize) break;
+                }
 
                 // Отметку здесь не ставим: Check работает в стороннем потоке, а настройки
                 // правит только окно — оно же их и пишет. Раньше отметка ставилась отсюда
                 // и тут же звала Save(): два потока писали один и тот же временный файл,
                 // и настройки, тронутые в этот миг, молча пропадали.
                 Checked = true;
-                if (best == null)
-                {
-                    // На Stable ранние сборки отброшены выше — сказать «выпусков нет вовсе»
-                    // значило бы соврать человеку, у которого на Dev они есть.
-                    //
-                    // И говорим ровно про то, что спросили: двадцать последних. Стабильный
-                    // выпуск может лежать двадцать первым — тогда «на канале Stable выпусков
-                    // нет» было бы неправдой, а искать его дальше значит просить у GitHub
-                    // страницу за страницей ради случая, которого при живом канале не бывает.
-                    error = channel == Settings.ChannelDev
-                        ? "выпусков пока нет"
-                        : "среди двадцати последних выпусков нет ни одного стабильного";
-                    return null;
-                }
-                return best.Version > Current ? best : null;
+                // Даже переход с beta на стабильный выпуск требует роста ProductVersion.
+                return best != null && installed != null && best.Version > installed ? best : null;
             }
             catch (WebException ex)
             {
@@ -161,14 +158,13 @@ namespace MagicKeys
             }
         }
 
-        internal static Release SelectRelease(IEnumerable<Dictionary<string, object>> releases, string channel)
+        internal static Release SelectRelease(IEnumerable<object> releases, string channel)
         {
             Release best = null;
             foreach (var item in releases)
             {
-                Release r = Read(item);
+                Release r = Read(item as Dictionary<string, object>);
                 if (r == null) continue;
-                if (Truthy(item, "draft")) continue;
                 // Выпуск без приложенного установщика ставить нечем. Прежде такой
                 // побеждал по версии, окно предлагало обновиться, а «Обновить»
                 // отвечало «к этому выпуску не приложен установщик» — и кнопка
@@ -176,7 +172,7 @@ namespace MagicKeys
                 // с установщиком существует и достижим.
                 if (String.IsNullOrEmpty(r.FileUrl)) continue;
                 // На канале Stable ранние сборки не предлагаем.
-                if (r.Early && channel != Settings.ChannelDev) continue;
+                if (r.Channel != BuildChannel.Stable && channel != Settings.ChannelDev) continue;
                 if (best == null || CompareReleases(r, best) > 0) best = r;
             }
 
@@ -184,13 +180,13 @@ namespace MagicKeys
         }
 
         private static readonly Regex ReleaseTag = new Regex(
-            @"\Av(?<base>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-(?<stage>alpha|beta)\.(?<iteration>0|[1-9][0-9]*))?\z");
+            @"\Av(?<base>[0-9]+\.[0-9]+\.[0-9]+)(?:-(?<stage>alpha|beta)\.(?<iteration>[1-9][0-9]*))?\z");
 
         private static int CompareReleases(Release left, Release right)
         {
             int order = left.Version.CompareTo(right.Version);
             if (order != 0) return order;
-            order = left.Stage.CompareTo(right.Stage);
+            order = left.Channel.CompareTo(right.Channel);
             if (order != 0) return order;
             order = left.Iteration.Length.CompareTo(right.Iteration.Length);
             return order != 0 ? order : String.CompareOrdinal(left.Iteration, right.Iteration);
@@ -198,29 +194,32 @@ namespace MagicKeys
 
         private static Release Read(Dictionary<string, object> item)
         {
+            object draft, prerelease;
+            if (item == null || !item.TryGetValue("draft", out draft) || !(draft is bool) || (bool)draft ||
+                !item.TryGetValue("prerelease", out prerelease) || !(prerelease is bool)) return null;
+
             string tag = Text(item, "tag_name");
             Match match = ReleaseTag.Match(tag ?? "");
-            Version version;
-            if (!match.Success || !Version.TryParse(match.Groups["base"].Value, out version) ||
-                version.Major > 255 || version.Minor > 255 || version.Build > 65535)
-                return null;
+            if (!match.Success) return null;
+            Version version = BuildInfo.ProductVersion(match.Groups["base"].Value);
+            if (version == null) return null;
 
-            bool early = Truthy(item, "prerelease");
+            // У прежних DEV (включая v0.2.4) тот же вид тега, что у Stable.
+            bool early = (bool)prerelease;
             string stage = match.Groups["stage"].Value;
             if (stage.Length != 0 && !early) return null;
 
             var r = new Release();
             r.Tag = tag;
             r.Version = version;
-            r.Early = early;
-            r.Stage = !early ? 3 : stage == "beta" ? 2 : stage == "alpha" ? 1 : 0;
+            r.Channel = !early ? BuildChannel.Stable : stage == "beta" ? BuildChannel.Beta : BuildChannel.Dev;
             r.Iteration = match.Groups["iteration"].Value;
 
             string expectedAsset = "MagicKeys-" + match.Groups["base"].Value + "-x64.msi";
             object assets;
             if (item.TryGetValue("assets", out assets))
             {
-                var list = assets as System.Collections.ArrayList;
+                var list = assets as System.Collections.IList;
                 if (list != null)
                     foreach (object a in list)
                     {
@@ -309,6 +308,12 @@ namespace MagicKeys
 
                 string wrong = SignatureProblem(path);
                 if (wrong != null) { Forget(path); error = wrong; return null; }
+                if (!CheckPackage(path, Current, release.Version))
+                {
+                    Forget(path);
+                    error = "установщик не соответствует выпуску MagicKeys или его версия не новее установленной";
+                    return null;
+                }
                 return path;
             }
             catch (WebException)
@@ -328,6 +333,47 @@ namespace MagicKeys
                 error = "не удалось скачать установщик";
                 return null;
             }
+        }
+
+        // Подпись принадлежит файлу, а не его имени или тегу. Сверяем сам подписанный
+        // пакет, пока Hold не даёт заменить его. Нулевая опция открывает базу на чтение.
+        private static bool CheckPackage(string path, Version installed, Version selected)
+        {
+            uint database;
+            if (Native.MsiOpenDatabase(path, IntPtr.Zero, out database) != 0) return false;
+            try
+            {
+                return MatchesPackage(installed, selected, MsiProperty(database, "ProductVersion"),
+                                      MsiProperty(database, "UpgradeCode"));
+            }
+            finally { Native.MsiCloseHandle(database); }
+        }
+
+        internal static bool MatchesPackage(Version installed, Version selected, string productVersion, string upgradeCode)
+        {
+            Guid family;
+            return installed != null && selected != null && selected > installed &&
+                   BuildInfo.ProductVersion(productVersion) == selected &&
+                   Guid.TryParse(upgradeCode, out family) && family == new Guid(BuildInfo.UpgradeCode);
+        }
+
+        private static string MsiProperty(uint database, string name)
+        {
+            uint view, record;
+            string query = "SELECT `Value` FROM `Property` WHERE `Property` = '" + name + "'";
+            if (Native.MsiDatabaseOpenView(database, query, out view) != 0) return null;
+            try
+            {
+                if (Native.MsiViewExecute(view, 0) != 0 || Native.MsiViewFetch(view, out record) != 0) return null;
+                try
+                {
+                    var value = new System.Text.StringBuilder(64);
+                    uint length = (uint)value.Capacity;
+                    return Native.MsiRecordGetString(record, 1, value, ref length) == 0 ? value.ToString() : null;
+                }
+                finally { Native.MsiCloseHandle(record); }
+            }
+            finally { Native.MsiCloseHandle(view); }
         }
 
         /// <summary>
@@ -663,14 +709,6 @@ namespace MagicKeys
         {
             object v;
             return map != null && map.TryGetValue(key, out v) && v != null ? Convert.ToString(v) : null;
-        }
-
-        private static bool Truthy(Dictionary<string, object> map, string key)
-        {
-            object v;
-            if (map == null || !map.TryGetValue(key, out v) || v == null) return false;
-            try { return Convert.ToBoolean(v); }
-            catch { return false; }
         }
 
         /// <summary>«две минуты назад» — для строки «когда проверяли».</summary>

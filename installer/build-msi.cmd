@@ -8,9 +8,7 @@ rem
 rem   build-msi.cmd            версия из BuildInfo.cs
 rem   build-msi.cmd 0.1.0      то же, но со сверкой: не та версия — сборка встаёт
 rem
-rem Каналов у пакета нет: Stable и Dev у MagicKeys — это выбор человека в самой
-rem программе, а не разные сборки. Ранним выпуск делает пометка pre-release
-rem на GitHub, и пакет для обоих каналов один и тот же.
+rem Канал записан в EXE. Для всех каналов общие UpgradeCode и порядок версий MSI.
 setlocal
 set HERE=%~dp0
 set ROOT=%HERE%..
@@ -19,6 +17,7 @@ rem Версию берём из самой программы, а не пише
 rem нести программу 0.1.0: обновление это переживает, потому что старая версия
 rem удаляется до установки новой, — но стоит удалению споткнуться, и Windows увидит
 rem одинаковые версии файла, не заменит его и отчитается об успехе.
+set "VERSION="
 for /f "delims=" %%V in ('powershell -NoProfile -Command "[regex]::Match((Get-Content -Raw '%ROOT%\src\BuildInfo.cs'), 'const string Version = ' + [char]34 + '([^' + [char]34 + ']+)').Groups[1].Value"') do set VERSION=%%V
 if not defined VERSION (
   echo Не удалось прочитать версию из BuildInfo.cs.
@@ -44,7 +43,7 @@ rem И версия собранного файла та же. Читать её
 rem версия, какой она СТАНЕТ после следующей сборки. Забыв build.cmd, можно собрать пакет
 rem 0.2.0 с программой 0.1.0 внутри — и человек получит вечное «есть новый выпуск»:
 rem обновление сверяет тег с версией собранного файла, а не с именем пакета.
-powershell -NoProfile -Command "exit [int]((Get-Item '%ROOT%\MagicKeys.exe').VersionInfo.FileVersion -notlike '%VERSION%*')"
+powershell -NoProfile -Command "$v=(Get-Item -LiteralPath '%ROOT%\MagicKeys.exe').VersionInfo.FileVersion; exit [int]($v -cne $env:VERSION -and $v -cne ($env:VERSION + '.0'))"
 if errorlevel 1 (
   echo Версия собранного MagicKeys.exe не сходится с %VERSION% — пересоберите: scripts\build.cmd
   exit /b 1

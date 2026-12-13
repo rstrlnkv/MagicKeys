@@ -1,0 +1,678 @@
+name: Test Dev offers and interrupted MSI upgrades from 0.3.0
+on:
+  push:
+    branches: ['ai/magickeys-031-dev-tests']
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    if: github.repository == 'rstrlnkv/MagicKeys'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ['0.3.0']
+        test: ["cancel-early","cancel-remove","cancel-gap","cancel-files","cancel-defaults","cancel-restore","exit-remove","exit-gap","exit-files"]
+    env:
+      BASE: ${{ matrix.base }}
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm exact candidate and disposable environment
+        shell: powershell
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
+              $env:MAGICKEYS_BUILD_METADATA -or $env:MAGICKEYS_SIGN_THUMBPRINT ) { throw 'Expected an unsigned hosted build' }
+          $pin = (Get-Content -Raw -LiteralPath 'installer\sign.thumbprint').Trim()
+          if ($pin -notmatch '^[A-Fa-f0-9]{40}$' -or (Test-Path "Cert:\CurrentUser\My\$pin") -or (Test-Path "Cert:\LocalMachine\My\$pin")) { throw 'Expected a clean runner without the signing certificate' }
+          $env:GIT_NO_REPLACE_OBJECTS = '1'
+          function Confirm-Source {
+              if ((git symbolic-ref --quiet HEAD) -ne 'refs/heads/dev' -or
+                  (git rev-parse HEAD) -ne 'ca8769f82ff79ada7240025be6f72b8611ad1b1d' -or
+                  (git rev-parse 'HEAD^{tree}') -ne '34f16aa74ad05ce3bb37fc0dc0d83d4736dd90e4' -or
+                  (git rev-parse 'HEAD^1') -ne '9171f254d2d188c03d72bfd0fc5123d4e482efc4' -or
+                  (git rev-parse 'HEAD^2') -ne '0b92e98b86bef26919875e144a1e2188b0091b41' -or
+                  (git status --porcelain)) { throw 'Unexpected merge or source tree' }
+          }
+          Confirm-Source
+          $live = git ls-remote --refs --exit-code origin refs/heads/dev
+          if ($LASTEXITCODE -ne 0 -or $live -cne ('ca8769f82ff79ada7240025be6f72b8611ad1b1d' + [char]9 + 'refs/heads/dev')) { throw 'Unexpected origin/dev tip' }
+          Confirm-Source
+          git diff --exit-code '0b92e98b86bef26919875e144a1e2188b0091b41' HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'The tested and integrated trees differ' }
+          Write-Host "PROBE confirmed live dev and clean checkout at ca8769f82ff79ada7240025be6f72b8611ad1b1d with tree 34f16aa74ad05ce3bb37fc0dc0d83d4736dd90e4"
+          git show --no-patch --format='%H %T'
+      - name: Build test executable
+        shell: cmd
+        run: scripts\build.cmd
+      - name: Run application and window tests from dev
+        if: matrix.test == 'cancel-early'
+        shell: cmd
+        run: tests\run.cmd
+      - name: Build local unsigned MSI
+        shell: cmd
+        run: installer\build-msi.cmd 0.3.1
+      - name: Verify MSI sequence and prepare the previous installation
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'rstrlnkv/MagicKeys' -or
+              $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-031-dev-tests' -or
+              ![Environment]::Is64BitProcess) { throw 'Disposable hosted Windows recovery job required' }
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          $settings = Join-Path $env:APPDATA 'MagicKeys\settings.xml'
+          $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+          $env:MODE, $env:PHASE = $env:TEST.Split('-')
+          if ($env:BASE -eq '0.2.4') {
+              $tag = 'v0.2.4'
+              $env:OLD_PRODUCT = '{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}'
+              $oldExeHash = '55F3188C1CD920DA4BDAB57A42B0BBE8B23154EAF0E7627B7C3FF0FE9193871C'
+              $oldMsiHash = 'A3A5654DEC434638F1ACA97560F564AFC4C196E888DD5190E42A897E96050C0C'
+          } elseif ($env:BASE -eq '0.3.0') {
+              $tag = 'v0.3.0-alpha.1'
+              $env:OLD_PRODUCT = '{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}'
+              $oldExeHash = '35C3118E80C7005D1918F4AF1B9D3BAA02D4AF3DBF8C08D23F986D71EA5B1953'
+              $oldMsiHash = '227FDE61DC608AE0F885489F32EDBB6A6DC3965C939D5DF83D91D4A2BBA28A5C'
+          } else { throw 'Unexpected previous version' }
+          $old = "$uninstall\$env:OLD_PRODUCT"
+          $bridge = Join-Path $env:RUNNER_TEMP "MagicKeys-$env:BASE-x64.msi"
+          $msi = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys-0.3.1-x64.msi'
+          $info = Join-Path $env:RUNNER_TEMP 'test-candidate.json'
+          if (Test-Path $info) {
+              $data = Get-Content -Raw -LiteralPath $info | ConvertFrom-Json
+              $env:NEW_PRODUCT = $data.product
+              $new = "$uninstall\$env:NEW_PRODUCT"
+              $newExeHash = $data.exeHash
+              $newMsiHash = $data.msiHash
+          }
+          function Assert-FileHash([string]$Path, [string]$Hash) {
+              if ((Get-FileHash -LiteralPath $Path).Hash -ne $Hash) { throw "Unexpected file: $Path" }
+          }
+          function Install-TestMsi([string]$File, [string]$Options) {
+              if ($File -eq $bridge) { Assert-FileHash $File $oldMsiHash }
+              elseif ($File -eq $msi) { Assert-FileHash $File $newMsiHash }
+              else { throw 'Unexpected installer' }
+              $result = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -WindowStyle Hidden -PassThru -ArgumentList (
+                  '/i "{0}" /qn /norestart {1}' -f $File, $Options)
+              if ($result.ExitCode -ne 0) { throw "Windows Installer exit $($result.ExitCode)" }
+          }
+          function Read-ShortcutChoice {
+              if (Test-Path 'HKLM:\SOFTWARE\MagicKeys') {
+                  return (Get-ItemProperty 'HKLM:\SOFTWARE\MagicKeys').ShortcutChoice
+              }
+              return 'absent'
+          }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
+          function Get-InstalledFiles {
+              $root = Split-Path $exe
+              $lines = @(Get-ChildItem -LiteralPath $root -File -Recurse | Sort-Object FullName | ForEach-Object {
+                  "$($_.FullName.Substring($root.Length)) $((Get-FileHash -LiteralPath $_.FullName).Hash)"
+              })
+              if ($lines.Count -lt 2) { throw 'Payload missing' }
+              return ($lines -join [Environment]::NewLine)
+          }
+          function Test-Profile {
+              $app = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+              $type = $app.GetType('MagicKeys.Settings', $true)
+              $read = $type::Load()
+              if ($read.FKeys[0] -ne 'key.delete' -or $read.UpdateChannel -ne 'dev' -or $read.MediaFirst) { throw 'Unexpected saved profile' }
+          }
+          if (Test-Path $info) { throw 'Unexpected previous run' }
+          if ((Get-AuthenticodeSignature -FilePath $msi).Status -ne 'NotSigned') { throw 'Expected an unsigned test MSI' }
+          $build = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys.exe'
+          if ((Get-AuthenticodeSignature -FilePath $build).Status -ne 'NotSigned') { throw 'Expected an unsigned test application' }
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class MsiReader {
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiOpenDatabase(string path, IntPtr mode, out uint db);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiDatabaseOpenView(uint db, string sql, out uint view);
+              [DllImport("msi.dll")] static extern uint MsiViewExecute(uint view, uint arguments);
+              [DllImport("msi.dll")] static extern uint MsiViewFetch(uint view, out uint row);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiRecordGetString(uint record, uint field, StringBuilder value, ref uint length);
+              [DllImport("msi.dll")] static extern uint MsiCloseHandle(uint handle);
+              private static void Check(uint rc) { if (rc != 0) throw new Exception("Reading MSI failed with " + rc); }
+              public static string Scalar(string path, string sql) {
+                  uint db = 0, view = 0, row = 0, size = 256;
+                  try {
+                      Check(MsiOpenDatabase(path, IntPtr.Zero, out db));
+                      Check(MsiDatabaseOpenView(db, sql, out view));
+                      Check(MsiViewExecute(view, 0));
+                      Check(MsiViewFetch(view, out row));
+                      var cell = new StringBuilder((int)size);
+                      Check(MsiRecordGetString(row, 1, cell, ref size));
+                      return cell.ToString();
+                  } finally {
+                      if (row != 0) MsiCloseHandle(row);
+                      if (view != 0) MsiCloseHandle(view);
+                      if (db != 0) MsiCloseHandle(db);
+                  }
+              }
+          }
+          '@
+          function Read-Candidate {
+              function Read-Column($sql) { [MsiReader]::Scalar($msi, $sql) }
+              $table = @{}
+              foreach ($name in @('ProductCode','UpgradeCode','ProductVersion')) {
+                  $table[$name] = Read-Column ('SELECT `Value` FROM `Property` WHERE `Property` = ''{0}''' -f $name)
+              }
+              foreach ($name in @('InstallInitialize','RemoveExistingProducts','InstallFinalize')) {
+                  $table[$name] = [int](Read-Column ('SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''{0}''' -f $name))
+              }
+              return $table
+          }
+          $meta = Read-Candidate
+          if ($meta.ProductVersion -ne '0.3.1' -or $meta.UpgradeCode -ne '{A32F9840-B221-44E1-85E5-02D76E790FA2}' -or
+              $meta.ProductCode -eq $env:OLD_PRODUCT -or [guid]$meta.ProductCode -eq [guid]::Empty -or
+              $meta.InstallInitialize -ge $meta.RemoveExistingProducts -or $meta.RemoveExistingProducts -ge $meta.InstallFinalize) { throw 'Incorrect MSI metadata or sequence' }
+          $new = "$uninstall\$($meta.ProductCode)"
+          $newExeHash = (Get-FileHash $build).Hash
+          $newMsiHash = (Get-FileHash $msi).Hash
+          @{product=$meta.ProductCode;exeHash=$newExeHash;msiHash=$newMsiHash} | ConvertTo-Json | Set-Content -LiteralPath $info -Encoding UTF8
+          Write-Host "PROBE 0.3.1 unsigned local build product=$($meta.ProductCode) sequence=$($meta.InstallInitialize)/$($meta.RemoveExistingProducts)/$($meta.InstallFinalize) sha256=$newMsiHash"
+          foreach ($path in @((Split-Path $exe), (Split-Path $settings), $old, $new, 'HKLM:\SOFTWARE\MagicKeys')) {
+              if (Test-Path -LiteralPath $path) { throw 'Expected a clean VM' }
+          }
+          if (Test-LinkPresent) { throw 'Existing shortcut' }
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/rstrlnkv/MagicKeys/releases/download/$tag/MagicKeys-$env:BASE-x64.msi" -OutFile $bridge
+          Install-TestMsi $bridge 'INSTALLSHORTCUT=0'
+          Assert-FileHash $exe $oldExeHash
+          if ((Get-ItemProperty $old).DisplayVersion -ne $env:BASE -or (Read-ShortcutChoice) -ne '0' -or (Test-LinkPresent)) { throw 'Invalid baseline' }
+          $app = [Reflection.Assembly]::LoadFile($exe)
+          $s = [Activator]::CreateInstance($app.GetType('MagicKeys.Settings', $true))
+          $s.UpdateChannel = 'dev'
+          $s.MediaFirst = $false
+          $s.FKeys[0] = 'key.delete'
+          $s.Save()
+          $before = (Get-FileHash $settings).Hash
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\before.sha256", $before)
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\before.files", (Get-InstalledFiles))
+          Write-Host "PROBE baseline=$tag msi=$oldMsiHash exe=$oldExeHash profile=$before"
+          Write-Result "Base $tag. SHA-256 $oldMsiHash. Unsigned 0.3.1 MSI, SHA-256 $newMsiHash. Sequence $($meta.InstallInitialize) / $($meta.RemoveExistingProducts) / $($meta.InstallFinalize)."
+      - name: Check offers and rejection paths in the installed 0.3.0 updater
+        if: matrix.test == 'cancel-early'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'rstrlnkv/MagicKeys' -or
+              $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-031-dev-tests' -or
+              ![Environment]::Is64BitProcess) { throw 'Disposable hosted Windows recovery job required' }
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          $settings = Join-Path $env:APPDATA 'MagicKeys\settings.xml'
+          $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+          $env:MODE, $env:PHASE = $env:TEST.Split('-')
+          if ($env:BASE -eq '0.2.4') {
+              $tag = 'v0.2.4'
+              $env:OLD_PRODUCT = '{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}'
+              $oldExeHash = '55F3188C1CD920DA4BDAB57A42B0BBE8B23154EAF0E7627B7C3FF0FE9193871C'
+              $oldMsiHash = 'A3A5654DEC434638F1ACA97560F564AFC4C196E888DD5190E42A897E96050C0C'
+          } elseif ($env:BASE -eq '0.3.0') {
+              $tag = 'v0.3.0-alpha.1'
+              $env:OLD_PRODUCT = '{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}'
+              $oldExeHash = '35C3118E80C7005D1918F4AF1B9D3BAA02D4AF3DBF8C08D23F986D71EA5B1953'
+              $oldMsiHash = '227FDE61DC608AE0F885489F32EDBB6A6DC3965C939D5DF83D91D4A2BBA28A5C'
+          } else { throw 'Unexpected previous version' }
+          $old = "$uninstall\$env:OLD_PRODUCT"
+          $bridge = Join-Path $env:RUNNER_TEMP "MagicKeys-$env:BASE-x64.msi"
+          $msi = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys-0.3.1-x64.msi'
+          $info = Join-Path $env:RUNNER_TEMP 'test-candidate.json'
+          if (Test-Path $info) {
+              $data = Get-Content -Raw -LiteralPath $info | ConvertFrom-Json
+              $env:NEW_PRODUCT = $data.product
+              $new = "$uninstall\$env:NEW_PRODUCT"
+              $newExeHash = $data.exeHash
+              $newMsiHash = $data.msiHash
+          }
+          function Assert-FileHash([string]$Path, [string]$Hash) {
+              if ((Get-FileHash -LiteralPath $Path).Hash -ne $Hash) { throw "Unexpected file: $Path" }
+          }
+          function Install-TestMsi([string]$File, [string]$Options) {
+              if ($File -eq $bridge) { Assert-FileHash $File $oldMsiHash }
+              elseif ($File -eq $msi) { Assert-FileHash $File $newMsiHash }
+              else { throw 'Unexpected installer' }
+              $result = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -WindowStyle Hidden -PassThru -ArgumentList (
+                  '/i "{0}" /qn /norestart {1}' -f $File, $Options)
+              if ($result.ExitCode -ne 0) { throw "Windows Installer exit $($result.ExitCode)" }
+          }
+          function Read-ShortcutChoice {
+              if (Test-Path 'HKLM:\SOFTWARE\MagicKeys') {
+                  return (Get-ItemProperty 'HKLM:\SOFTWARE\MagicKeys').ShortcutChoice
+              }
+              return 'absent'
+          }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
+          function Get-InstalledFiles {
+              $root = Split-Path $exe
+              $lines = @(Get-ChildItem -LiteralPath $root -File -Recurse | Sort-Object FullName | ForEach-Object {
+                  "$($_.FullName.Substring($root.Length)) $((Get-FileHash -LiteralPath $_.FullName).Hash)"
+              })
+              if ($lines.Count -lt 2) { throw 'Payload missing' }
+              return ($lines -join [Environment]::NewLine)
+          }
+          function Test-Profile {
+              $app = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+              $type = $app.GetType('MagicKeys.Settings', $true)
+              $read = $type::Load()
+              if ($read.FKeys[0] -ne 'key.delete' -or $read.UpdateChannel -ne 'dev' -or $read.MediaFirst) { throw 'Unexpected saved profile' }
+          }
+          if ($env:BASE -ne '0.3.0') { throw 'Expected the signed 0.3.0 baseline' }
+          Assert-FileHash $exe $oldExeHash
+          Assert-FileHash $bridge $oldMsiHash
+          Assert-FileHash $msi $newMsiHash
+          $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
+          $pin = (Get-Content -Raw 'installer\sign.thumbprint').Trim()
+          foreach ($item in @($bridge,$exe)) {
+              $signer = (Get-AuthenticodeSignature -FilePath $item).SignerCertificate
+              if (!$signer -or $signer.Thumbprint -ne $pin) { throw 'Source publisher differs' }
+          }
+          $app = [Reflection.Assembly]::LoadFile($exe)
+          $type = $app.GetType('MagicKeys.Updater',$true)
+          $build = $app.GetType('MagicKeys.BuildInfo',$true)
+          if ($build::Number -ne '108' -or $build::BuildIdentifier -cne '003A108b' -or $build::Channel.ToString() -ne 'Dev') { throw 'Unexpected source build' }
+          $public = [Reflection.BindingFlags]'Public,Static'
+          $privateStatic = [Reflection.BindingFlags]'NonPublic,Static'
+          $current = $type.GetProperty('Current',$public).GetValue($null,$null)
+          if ($current.ToString() -ne '0.3.0') { throw 'Unexpected current version' }
+          $settingsType = $app.GetType('MagicKeys.Settings',$true)
+          $profileData = $settingsType::Load()
+          if ($profileData.UpdateChannel -ne 'dev') { throw 'Not subscribed to Dev' }
+          Write-Host 'PROBE Installed signed 0.3.0 DEV 003A108b, pinned signer matched for EXE and MSI'
+          $script:feedJson = '[{"draft":false,"prerelease":true,"tag_name":"v0.3.1-alpha.1","assets":[{"name":"MagicKeys-0.3.1-x64.msi","browser_download_url":"https://github.com/rstrlnkv/MagicKeys/releases/download/v0.3.1-alpha.1/MagicKeys-0.3.1-x64.msi"}]}]'
+          $fetch = [Func[int,string]]{param($page) if ($page -ne 1) { throw 'Unexpected fixture page' } return $script:feedJson }
+          $select = $type.GetMethod('Check',$privateStatic)
+          $arguments = [object[]]@($profileData.UpdateChannel,$current,$fetch,$null)
+          $offer = $select.Invoke($null,$arguments)
+          if ($arguments[3] -or !$offer -or $offer.Tag -cne 'v0.3.1-alpha.1' -or $offer.Channel.ToString() -cne 'Dev' -or
+              $offer.Version.ToString() -ne '0.3.1' -or $offer.FileName -cne 'MagicKeys-0.3.1-x64.msi') { throw "Dev fixture offer error $($arguments[3])" }
+          $arguments = [object[]]@('stable',$current,$fetch,$null)
+          if ($select.Invoke($null,$arguments) -or $arguments[3]) { throw 'Stable must not see the DEV fixture' }
+          Write-Host 'PROBE Installed 0.3.0 Check with synthetic feed selected v0.3.1-alpha.1 for Dev only'
+          $package = $type.GetMethod('CheckPackage',$privateStatic)
+          if (!$package.Invoke($null,[object[]]@($msi,$current,$offer.Version))) { throw '0.3.1 product/version mismatch' }
+          if ($package.Invoke($null,[object[]]@($bridge,$current,$offer.Version))) { throw 'Same product version was accepted' }
+          $signature = $type.GetMethod('SignatureProblem',$privateStatic)
+          if ($signature.Invoke($null,[object[]]@($bridge))) { throw 'Installed updater rejected the original signature' }
+          $problem = $signature.Invoke($null,[object[]]@($msi))
+          if ($problem -cne (-join [char[]]@(1091,32,1091,1089,1090,1072,1085,1086,1074,1097,1080,1082,1072,32,1085,1077,1090,32,1087,1086,1076,1087,1080,1089,1080,32,8212,32,1089,1082,1072,1095,1072,1081,1090,1077,32,1074,1099,1087,1091,1089,1082,32,1079,1072,1085,1086,1074,1086))) { throw "Expected unsigned rejection, received $problem" }
+          Write-Host "PROBE 0.3.1 passed MSI family/version validation and failed the normal signature check as expected. $problem"
+          $liveCheck = $type.GetMethod('Check',$public)
+          $arguments = [object[]]@($profileData.UpdateChannel,$null)
+          $liveOffer = $liveCheck.Invoke($null,$arguments)
+          if ($arguments[1] -or !$type::Checked -or $liveOffer) { throw "Check live feed before release. $($arguments[1]) $($liveOffer.Tag)" }
+          Write-Host 'PROBE No newer live release offered by installed 0.3.0 on Dev'
+          # Supply a real, correctly signed, older MSI behind the fixture and require the deployed downloader to reject it.
+          $oldUrl = 'https://github.com/rstrlnkv/MagicKeys/releases/download/v0.3.0-alpha.1/MagicKeys-0.3.0-x64.msi'
+          $script:feedJson = $script:feedJson.Replace($offer.FileUrl,$oldUrl)
+          $arguments = [object[]]@('dev',$current,$fetch,$null)
+          $wrongAsset = $select.Invoke($null,$arguments)
+          if ($wrongAsset.FileUrl -cne $oldUrl -or $arguments[3]) { throw 'Wrong asset fixture' }
+          $arguments = [object[]]@($wrongAsset,$null)
+          $result = $type.GetMethod('Download',$public).Invoke($null,$arguments)
+          if ($result -or $arguments[1] -cne (-join [char[]]@(1091,1089,1090,1072,1085,1086,1074,1097,1080,1082,32,1085,1077,32,1089,1086,1086,1090,1074,1077,1090,1089,1090,1074,1091,1077,1090,32,1074,1099,1087,1091,1089,1082,1091,32,77,97,103,105,99,75,101,121,115,32,1080,1083,1080,32,1077,1075,1086,32,1074,1077,1088,1089,1080,1103,32,1085,1077,32,1085,1086,1074,1077,1077,32,1091,1089,1090,1072,1085,1086,1074,1083,1077,1085,1085,1086,1081))) { throw "Wrong version was not rejected by Download. $($arguments[1])" }
+          if ((Test-Path "$env:TEMP\MagicKeys-update\MagicKeys-0.3.1-x64.msi") -or (Test-Path $new) -or !(Test-Path $old)) { throw 'Unexpected downloaded file or registration' }
+          Assert-FileHash $settings $before
+          Assert-FileHash $exe $oldExeHash
+          Write-Host "PROBE Deployed Download rejected the signed 0.3.0 MSI for a 0.3.1 offer. $($arguments[1])"
+          Write-Result 'Installed 0.3.0 confirmed the synthetic Dev offer only, rejected the unsigned file at signature validation and rejected a different signed MSI after real download. No updater installation attempted.'
+      - name: Interrupt the upgrade and inspect Windows Installer before any retry
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'rstrlnkv/MagicKeys' -or
+              $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-031-dev-tests' -or
+              ![Environment]::Is64BitProcess) { throw 'Disposable hosted Windows recovery job required' }
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          $settings = Join-Path $env:APPDATA 'MagicKeys\settings.xml'
+          $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+          $env:MODE, $env:PHASE = $env:TEST.Split('-')
+          if ($env:BASE -eq '0.2.4') {
+              $tag = 'v0.2.4'
+              $env:OLD_PRODUCT = '{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}'
+              $oldExeHash = '55F3188C1CD920DA4BDAB57A42B0BBE8B23154EAF0E7627B7C3FF0FE9193871C'
+              $oldMsiHash = 'A3A5654DEC434638F1ACA97560F564AFC4C196E888DD5190E42A897E96050C0C'
+          } elseif ($env:BASE -eq '0.3.0') {
+              $tag = 'v0.3.0-alpha.1'
+              $env:OLD_PRODUCT = '{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}'
+              $oldExeHash = '35C3118E80C7005D1918F4AF1B9D3BAA02D4AF3DBF8C08D23F986D71EA5B1953'
+              $oldMsiHash = '227FDE61DC608AE0F885489F32EDBB6A6DC3965C939D5DF83D91D4A2BBA28A5C'
+          } else { throw 'Unexpected previous version' }
+          $old = "$uninstall\$env:OLD_PRODUCT"
+          $bridge = Join-Path $env:RUNNER_TEMP "MagicKeys-$env:BASE-x64.msi"
+          $msi = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys-0.3.1-x64.msi'
+          $info = Join-Path $env:RUNNER_TEMP 'test-candidate.json'
+          if (Test-Path $info) {
+              $data = Get-Content -Raw -LiteralPath $info | ConvertFrom-Json
+              $env:NEW_PRODUCT = $data.product
+              $new = "$uninstall\$env:NEW_PRODUCT"
+              $newExeHash = $data.exeHash
+              $newMsiHash = $data.msiHash
+          }
+          function Assert-FileHash([string]$Path, [string]$Hash) {
+              if ((Get-FileHash -LiteralPath $Path).Hash -ne $Hash) { throw "Unexpected file: $Path" }
+          }
+          function Install-TestMsi([string]$File, [string]$Options) {
+              if ($File -eq $bridge) { Assert-FileHash $File $oldMsiHash }
+              elseif ($File -eq $msi) { Assert-FileHash $File $newMsiHash }
+              else { throw 'Unexpected installer' }
+              $result = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -WindowStyle Hidden -PassThru -ArgumentList (
+                  '/i "{0}" /qn /norestart {1}' -f $File, $Options)
+              if ($result.ExitCode -ne 0) { throw "Windows Installer exit $($result.ExitCode)" }
+          }
+          function Read-ShortcutChoice {
+              if (Test-Path 'HKLM:\SOFTWARE\MagicKeys') {
+                  return (Get-ItemProperty 'HKLM:\SOFTWARE\MagicKeys').ShortcutChoice
+              }
+              return 'absent'
+          }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
+          function Get-InstalledFiles {
+              $root = Split-Path $exe
+              $lines = @(Get-ChildItem -LiteralPath $root -File -Recurse | Sort-Object FullName | ForEach-Object {
+                  "$($_.FullName.Substring($root.Length)) $((Get-FileHash -LiteralPath $_.FullName).Hash)"
+              })
+              if ($lines.Count -lt 2) { throw 'Payload missing' }
+              return ($lines -join [Environment]::NewLine)
+          }
+          function Test-Profile {
+              $app = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+              $type = $app.GetType('MagicKeys.Settings', $true)
+              $read = $type::Load()
+              if ($read.FKeys[0] -ne 'key.delete' -or $read.UpdateChannel -ne 'dev' -or $read.MediaFirst) { throw 'Unexpected saved profile' }
+          }
+          Assert-FileHash $msi $newMsiHash
+          Assert-FileHash $exe $oldExeHash
+          $env:NEW_EXE_HASH = $newExeHash
+          $stamp = Join-Path $env:RUNNER_TEMP 'interruption.txt'
+          if (Test-Path $stamp) { throw 'Unexpected previous test' }
+          $started = Get-Date
+          powershell.exe -NoProfile -NonInteractive -Command {
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-031-dev-tests' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable runner only' }
+          $msi = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys-0.3.1-x64.msi'
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          using Microsoft.Win32;
+          
+          public static class CancelUpgrade {
+              private delegate int Handler(IntPtr context, uint message, uint record);
+              [DllImport("msi.dll")] static extern uint MsiSetInternalUI(uint level, IntPtr window);
+              [DllImport("msi.dll")] static extern uint MsiSetExternalUIRecord(Handler handler, uint filter, IntPtr context, out IntPtr previous);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiRecordGetString(uint record, uint field, StringBuilder value, ref uint length);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiInstallProduct(string path, string options);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiEnableLog(uint mode, string path, uint attributes);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] public static extern int MsiQueryProductState(string product);
+              static string phase, exe, action, previousState;
+              static readonly Handler handler = OnEvent;
+              static bool removing, removedFiles, outerInit;
+              public static bool Cancelled;
+              public static string Evidence;
+              static int OnEvent(IntPtr context, uint message, uint record) {
+                  try {
+                      uint kind = message >> 24;
+                      if (kind == 8) {
+                          uint size = 256;
+                          var text = new StringBuilder((int)size);
+                          if (MsiRecordGetString(record, 1, text, ref size) == 0) {
+                              action = text.ToString();
+                              if (action == "RemoveExistingProducts") removing = true;
+                              if (action == "ProcessComponents" && removedFiles) outerInit = true;
+                              if (action == "RemoveExistingProducts" || action == "InstallInitialize" || action == "InstallFinalize"
+                                  || action == "InstallFiles" || action == "RemoveFiles" || action == "RegisterProduct")
+                                  Console.WriteLine("PROBE action=" + action + " removedFiles=" + removedFiles + " outerInit=" + outerInit);
+                          }
+                      }
+                      if (kind != 10 || Cancelled) return 1;
+                      var file = new FileInfo(exe);
+                      long length = file.Exists ? file.Length : 0;
+                      bool old;
+                      using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + Environment.GetEnvironmentVariable("OLD_PRODUCT"))) old = k != null;
+                      if (removing && !old && length == 0 && action == "RemoveFiles") removedFiles = true;
+                      string state = "oldKey=" + old + " exeBytes=" + length + " removalStarted=" + removing + " outerInit=" + outerInit;
+                      if (state != previousState) {
+                          Console.WriteLine("PROBE progress action=" + action + " " + state);
+                          previousState = state;
+                      }
+                      bool early = phase == "early" && !removing && old && length > 0;
+                      bool during = phase == "remove" && removedFiles && action == "RemoveFiles" && length == 0;
+                      bool gap = phase == "gap" && outerInit && !old && length == 0;
+                      bool late = (phase == "files" || phase == "restore" || phase == "defaults") && removedFiles && length > 0;
+                      if (early || during || gap || late) {
+                          if (late) {
+                              using (var stream = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                              using (var digest = System.Security.Cryptography.SHA256.Create()) {
+                                  var hash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "");
+                                  if (hash != Environment.GetEnvironmentVariable("NEW_EXE_HASH")) return 1;
+                                  Console.WriteLine("PROBE verified candidate EXE before interruption: " + hash);
+                              }
+                          }
+                          Evidence = "phase=" + phase + " action=" + action + " " + state;
+                          Cancelled = true;
+                          File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP"), "interruption.txt"), Evidence);
+                          if (Environment.GetEnvironmentVariable("MODE") == "exit") Environment.Exit(77);
+                          Console.WriteLine("PROBE IDCANCEL " + Evidence);
+                          return 2;
+                      }
+                  } catch (Exception ex) { Console.WriteLine("PROBE callback exception " + ex.Message); }
+                  return 1;
+              }
+              public static uint Run(string msi, string binary, string point, string log) {
+                  phase = point;
+                  exe = binary;
+                  uint previousUI = MsiSetInternalUI(2, IntPtr.Zero);
+                  IntPtr previous;
+                  uint logResult = MsiEnableLog(0x1fff, log, 2);
+                  if (logResult != 0) throw new Exception("Log setup: " + logResult);
+                  uint rc = MsiSetExternalUIRecord(handler, (1u << 8) | (1u << 10), IntPtr.Zero, out previous);
+                  if (rc != 0) throw new Exception("Handler setup: " + rc);
+                  try { return MsiInstallProduct(msi, "REBOOT=ReallySuppress MAGICKEYSRELAUNCH=1"); }
+                  finally {
+                      MsiSetExternalUIRecord(null, 0, IntPtr.Zero, out previous);
+                      MsiSetInternalUI(previousUI, IntPtr.Zero);
+                      MsiEnableLog(0, null, 0);
+                  }
+              }
+          }
+          '@
+          $log = Join-Path $env:RUNNER_TEMP 'interrupt.log'
+          $code = [CancelUpgrade]::Run($msi, $exe, $env:PHASE, $log)
+          if ($env:MODE -ne 'cancel' -or $code -ne 1602 -or ![CancelUpgrade]::Cancelled) { throw "Expected cancellation, received $code" }
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\cancelled.txt", [string]$code)
+          }
+          $childExit = $LASTEXITCODE
+          if (!(Test-Path $stamp)) { throw "Interruption not reached, client exit $childExit" }
+          $evidence = [IO.File]::ReadAllText($stamp)
+          if (!$evidence.StartsWith("phase=$env:PHASE ")) { throw 'Unexpected marker' }
+          if ($env:MODE -eq 'exit') {
+              if ($childExit -ne 77) { throw "Wrong exit code $childExit" }
+              $reason = 'Client exited with 77 without requesting cancellation'
+          } else {
+              if ($childExit -ne 0 -or [IO.File]::ReadAllText("$env:RUNNER_TEMP\cancelled.txt") -ne '1602') { throw "Cancellation unconfirmed, client exit $childExit" }
+              $reason = 'MSI cancellation 1602'
+          }
+          Write-Host "PROBE interrupt=$reason $evidence"
+          Write-Result "$reason. $evidence."
+          Add-Type -TypeDefinition @'
+          using System.Runtime.InteropServices;
+          public static class ProductCheck {
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] public static extern int MsiQueryProductState(string product);
+          }
+          '@
+          function Read-InstallState {
+              $oldState = [ProductCheck]::MsiQueryProductState($env:OLD_PRODUCT)
+              $newState = [ProductCheck]::MsiQueryProductState($env:NEW_PRODUCT)
+              $payload = if (Test-Path $exe) { (Get-FileHash $exe).Hash } else { 'absent' }
+              return "old=$oldState new=$newState oldKey=$(Test-Path $old) newKey=$(Test-Path $new) exe=$payload shortcut=$(Read-ShortcutChoice)"
+          }
+          if ($env:MODE -eq 'exit') {
+              Start-Sleep -Seconds 20
+              $one = Read-InstallState
+              Start-Sleep -Seconds 5
+              $two = Read-InstallState
+              Write-Host "PROBE 20s $one"
+              if ($one -ne $two) { throw 'Installer state has not settled' }
+          } else { $two = Read-InstallState }
+          $log = Join-Path $env:RUNNER_TEMP 'interrupt.log'
+          $codeLines = @(Select-String -Path $log -Pattern 'MSI \(s\).*MainEngineThread is returning (\d+)')
+          $serverCode = if ($codeLines.Count -gt 0) { $codeLines[-1].Matches[0].Groups[1].Value } else { 'missing' }
+          Write-Host "PROBE settled $two server=$serverCode"
+          Write-Result "State before retry $two. Installer service returned $serverCode."
+          $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
+          Assert-FileHash $settings $before
+          if ((Read-ShortcutChoice) -ne '0' -or (Test-LinkPresent)) { throw 'Shortcut choice changed' }
+          if ($two -eq "old=5 new=-1 oldKey=True newKey=False exe=$oldExeHash shortcut=0") {
+              if ((Get-ItemProperty $old).DisplayVersion -ne $env:BASE) { throw 'Wrong version after rollback' }
+              $prior = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.files")
+              if ((Get-InstalledFiles) -cne $prior) { throw 'Some original files were not recovered' }
+              Test-Profile
+              $count = ($prior -split '\r?\n').Count
+              Write-Host "PROBE rollback=$env:BASE exactFiles=$count profile=$before"
+              Write-Result "Original $env:BASE recovered automatically. All $count installed files match, settings load correctly and the shortcut is still disabled."
+          } elseif ($env:MODE -eq 'exit' -and $serverCode -eq '0' -and $two -eq "old=-1 new=5 oldKey=False newKey=True exe=$newExeHash shortcut=0") {
+              Write-Host 'PROBE completed=0.3.1 after client exit'
+              Write-Result 'The Installer service committed 0.3.1 successfully after client exit.'
+          } else { throw 'Expected a full rollback or a confirmed commit after client exit' }
+          Assert-FileHash $settings $before
+          exit 0
+      - name: Check retry and retention of the original profile
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'rstrlnkv/MagicKeys' -or
+              $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-031-dev-tests' -or
+              ![Environment]::Is64BitProcess) { throw 'Disposable hosted Windows recovery job required' }
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          $settings = Join-Path $env:APPDATA 'MagicKeys\settings.xml'
+          $uninstall = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+          $env:MODE, $env:PHASE = $env:TEST.Split('-')
+          if ($env:BASE -eq '0.2.4') {
+              $tag = 'v0.2.4'
+              $env:OLD_PRODUCT = '{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}'
+              $oldExeHash = '55F3188C1CD920DA4BDAB57A42B0BBE8B23154EAF0E7627B7C3FF0FE9193871C'
+              $oldMsiHash = 'A3A5654DEC434638F1ACA97560F564AFC4C196E888DD5190E42A897E96050C0C'
+          } elseif ($env:BASE -eq '0.3.0') {
+              $tag = 'v0.3.0-alpha.1'
+              $env:OLD_PRODUCT = '{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}'
+              $oldExeHash = '35C3118E80C7005D1918F4AF1B9D3BAA02D4AF3DBF8C08D23F986D71EA5B1953'
+              $oldMsiHash = '227FDE61DC608AE0F885489F32EDBB6A6DC3965C939D5DF83D91D4A2BBA28A5C'
+          } else { throw 'Unexpected previous version' }
+          $old = "$uninstall\$env:OLD_PRODUCT"
+          $bridge = Join-Path $env:RUNNER_TEMP "MagicKeys-$env:BASE-x64.msi"
+          $msi = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys-0.3.1-x64.msi'
+          $info = Join-Path $env:RUNNER_TEMP 'test-candidate.json'
+          if (Test-Path $info) {
+              $data = Get-Content -Raw -LiteralPath $info | ConvertFrom-Json
+              $env:NEW_PRODUCT = $data.product
+              $new = "$uninstall\$env:NEW_PRODUCT"
+              $newExeHash = $data.exeHash
+              $newMsiHash = $data.msiHash
+          }
+          function Assert-FileHash([string]$Path, [string]$Hash) {
+              if ((Get-FileHash -LiteralPath $Path).Hash -ne $Hash) { throw "Unexpected file: $Path" }
+          }
+          function Install-TestMsi([string]$File, [string]$Options) {
+              if ($File -eq $bridge) { Assert-FileHash $File $oldMsiHash }
+              elseif ($File -eq $msi) { Assert-FileHash $File $newMsiHash }
+              else { throw 'Unexpected installer' }
+              $result = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -WindowStyle Hidden -PassThru -ArgumentList (
+                  '/i "{0}" /qn /norestart {1}' -f $File, $Options)
+              if ($result.ExitCode -ne 0) { throw "Windows Installer exit $($result.ExitCode)" }
+          }
+          function Read-ShortcutChoice {
+              if (Test-Path 'HKLM:\SOFTWARE\MagicKeys') {
+                  return (Get-ItemProperty 'HKLM:\SOFTWARE\MagicKeys').ShortcutChoice
+              }
+              return 'absent'
+          }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
+          function Get-InstalledFiles {
+              $root = Split-Path $exe
+              $lines = @(Get-ChildItem -LiteralPath $root -File -Recurse | Sort-Object FullName | ForEach-Object {
+                  "$($_.FullName.Substring($root.Length)) $((Get-FileHash -LiteralPath $_.FullName).Hash)"
+              })
+              if ($lines.Count -lt 2) { throw 'Payload missing' }
+              return ($lines -join [Environment]::NewLine)
+          }
+          function Test-Profile {
+              $app = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+              $type = $app.GetType('MagicKeys.Settings', $true)
+              $read = $type::Load()
+              if ($read.FKeys[0] -ne 'key.delete' -or $read.UpdateChannel -ne 'dev' -or $read.MediaFirst) { throw 'Unexpected saved profile' }
+          }
+          $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
+          Assert-FileHash $settings $before
+          if ((Test-Path $new) -and !(Test-Path $old)) {
+              Assert-FileHash $exe $newExeHash
+              if ($env:MODE -ne 'exit') { throw 'Unexpected success after cancellation' }
+              Write-Host 'PROBE Already committed, no repair or retry needed'
+          } else {
+              Assert-FileHash $exe $oldExeHash
+              if (!(Test-Path $old) -or (Test-Path $new)) { throw 'Missing original registration' }
+              if ($env:PHASE -eq 'restore') {
+                  $app = Start-Process -FilePath $exe -ArgumentList '--tray' -WindowStyle Hidden -PassThru
+                  Start-Sleep -Seconds 4
+                  if ($app.HasExited -or $app.Path -ne $exe) { throw 'Restored application failed to start' }
+                  Assert-FileHash $settings $before
+                  Write-Host 'PROBE Launched the restored EXE in the tray before retry'
+                  Write-Result 'The restored application started from its original installation without repair.'
+              }
+              $options = if ($env:PHASE -eq 'files') { 'INSTALLSHORTCUT=0' } else { '' }
+              Install-TestMsi $msi $options
+              Write-Host "PROBE retry=0.3.1 options=[$options]"
+              Write-Result "Retried the same test MSI. Options [$options]."
+          }
+          if (!(Test-Path $new) -or (Test-Path $old) -or (Get-ItemProperty $new).DisplayVersion -ne '0.3.1') { throw 'Registration mismatch after retry' }
+          if ((Read-ShortcutChoice) -ne '0' -or (Test-LinkPresent)) { throw 'Shortcut choice changed' }
+          Assert-FileHash $exe $newExeHash
+          Assert-FileHash $settings $before
+          $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+          $build = $assembly.GetType('MagicKeys.BuildInfo', $true)
+          if ($build::Version -ne '0.3.1' -or $build::Channel.ToString() -ne 'Dev') { throw 'Wrong build' }
+          Test-Profile
+          Assert-FileHash $settings $before
+          if ($build::BuildIdentifier) { throw 'A local CI build must not consume a distribution ID' }
+          $installDir = Split-Path $exe
+          $manifest = @{'MagicKeys.exe'='MagicKeys.exe';'LICENSE.txt'='LICENSE';'README.md'='MANUAL.ru.md'}
+          foreach ($file in (Get-ChildItem 'layouts' -File -Filter '*.xml')) { $manifest["layouts\$($file.Name)"] = "layouts\$($file.Name)" }
+          if ($manifest.Count -ne 36 -or @(Get-ChildItem -LiteralPath $installDir -Recurse -File).Count -ne 36) { throw 'Unexpected payload' }
+          foreach ($relative in $manifest.Keys) {
+              Assert-FileHash (Join-Path $installDir $relative) (Get-FileHash -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $manifest[$relative])).Hash
+          }
+          Write-Host 'PROBE Installed payload matches all 36 files of the fresh local build with no distribution ID'
+          Write-Host "PROBE PASS baseline=$env:BASE test=$env:TEST 0.3.1 DEV exact EXE, F1, Dev and profile retained, shortcut=$(Read-ShortcutChoice) link=$(Test-LinkPresent) profile=$before"
+          Write-Result 'Verified 0.3.1 DEV registration and EXE, F1 mapping, subscription, identical profile and disabled shortcut.'

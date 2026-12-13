@@ -1,0 +1,17 @@
+{
+  "Installer/Windows": {
+    "sha256": {
+      "installer/inno/Setup.iss": "93c22d9eda7187ddb545d7982e5d864e91871fb0e765e6cc244e49d59c4bd049",
+      "installer/inno/VerifyPayload.ps1": "274c3c7dd5c209847bc75913e864072682d606672b76775f41a4418e2bc914a4",
+      "installer/inno/candidate.py": "b08468977dd29c0aa59628dbdf434c72d461eb73cbf1d5365304508d0722d1ee",
+      "installer/inno/test_candidate.py": "ca67b292f1d002ee3f5ca5898ec4610a8ec994795100086103e65a5b98a26382"
+    },
+    "version": "0.1.0"
+  },
+  "Updater/Windows": {
+    "sha256": {
+      "src/ReleasePolicy.cs": "705d7801c681990efda1dd4f4f144849be5c6ea3030b372c9451ce8401483b0c"
+    },
+    "version": "0.1.0"
+  }
+}

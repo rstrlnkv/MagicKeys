@@ -49,6 +49,29 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem Read metadata without executing the application. A local EXE cannot replace
+rem a reserved build, even when both were compiled at the same FileVersion.
+powershell -NoProfile -NonInteractive -Command ^
+  "$ErrorActionPreference = 'Stop';" ^
+  "$exe = [Reflection.Assembly]::ReflectionOnlyLoadFrom((Join-Path $env:ROOT 'MagicKeys.exe'));" ^
+  "$build = $exe.GetType('MagicKeys.BuildInfo', $true);" ^
+  "$id = $build.GetField('DistributionId').GetRawConstantValue();" ^
+  "if ($id -or $env:MAGICKEYS_BUILD_METADATA) {" ^
+  "  $plan = Get-Content -Raw -LiteralPath $env:MAGICKEYS_BUILD_METADATA | ConvertFrom-Json;" ^
+  "  if (!$id -or $plan.project -cne 'magickeys' -or $plan.status -cne 'reserved' -or $plan.platformCheck -cne 'msi' -or $plan.version -cne $env:VERSION -or $plan.sourceVersion -cne $env:VERSION) { exit 1 };" ^
+  "  if ($plan.family -cne $build.GetField('UpgradeCode').GetRawConstantValue() -or $plan.buildIdentifier -cne $id -or [string]$plan.buildNumber -cne $build.GetField('Number').GetRawConstantValue()) { exit 1 };" ^
+  "  if ($plan.source -cne $build.GetField('DistributionSource').GetRawConstantValue() -or $plan.request -cne $build.GetField('DistributionRequest').GetRawConstantValue()) { exit 1 };" ^
+  "  if ($plan.channel -cne $build.GetField('DistributionChannel').GetRawConstantValue()) { exit 1 };" ^
+  "  if ($env:GIT_DIR -or $env:GIT_WORK_TREE -or $env:GIT_COMMON_DIR -or $env:GIT_INDEX_FILE) { exit 1 };" ^
+  "  $prefix = git --no-replace-objects -C $env:ROOT rev-parse --show-prefix; if ($LASTEXITCODE -or $prefix) { exit 1 };" ^
+  "  $head = git --no-replace-objects -C $env:ROOT rev-parse --verify HEAD; if ($LASTEXITCODE -or $head -cne $plan.source) { exit 1 };" ^
+  "  git --no-replace-objects -C $env:ROOT diff --quiet HEAD --; if ($LASTEXITCODE) { exit 1 }" ^
+  "}"
+if errorlevel 1 (
+  echo Refused: rebuild MagicKeys.exe using its matching reservation before packaging.
+  exit /b 1
+)
+
 rem Эти три собирать нечем — они просто лежат в репозитории. Совет «соберите
 rem программу» отправил бы делать то, что не помогает.
 for %%F in ("%ROOT%\MagicKeys.ico" "%ROOT%\LICENSE" "%ROOT%\MANUAL.ru.md") do (

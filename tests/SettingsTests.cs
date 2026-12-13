@@ -64,6 +64,9 @@ namespace MagicKeys
                 RejectBuild(plan, key, "dev", sha);
                 plan[key] = saved;
             }
+            plan["request"] = "bid1-1-unsafe!";
+            RejectBuild(plan, "unsafe request", "dev", sha);
+            plan["request"] = "bid1-1-test";
             plan["channel"] = plan["stage"] = "BETA";
             RejectBuild(plan, "closed BETA distribution", "beta", sha);
             plan["channel"] = "STABLE";
@@ -106,7 +109,11 @@ namespace MagicKeys
             var beta10 = UpdateItem("v0.2.4-beta.10", true);
             var early = new[] { beta2, alpha, beta10 };
             Check("Beta sorts after alpha and numeric 10 sorts after 2",
-                  Updater.SelectRelease(early, Settings.ChannelDev).Tag == "v0.2.4-beta.10", "wrong precedence");
+                  Updater.CompareReleases(Updater.Read(beta10), Updater.Read(beta2)) > 0 &&
+                  Updater.CompareReleases(Updater.Read(beta2), Updater.Read(alpha)) > 0, "wrong precedence");
+            Check("Closed Beta cannot displace an eligible MSI on Dev",
+                  Updater.SelectRelease(early, Settings.ChannelDev).Tag == "v0.2.4-alpha.99" &&
+                  Updater.SelectRelease(new[] { beta10 }, Settings.ChannelDev) == null, "offered closed Beta");
             Check("Stable ignores canonical prereleases",
                   Updater.SelectRelease(early, Settings.ChannelStable) == null, "visible");
             Check("Stable sorts after a prerelease of the same base",
@@ -117,7 +124,7 @@ namespace MagicKeys
                   Updater.SelectRelease(new[] { UpdateItem("v0.2.5-beta.01", true), UpdateItem("v0.2.5.1", false),
                       UpdateItem("v00.2.5", false), UpdateItem("v0.2.5-rc.1", true), stable }, Settings.ChannelDev).Tag == "v0.2.4",
                   "accepted malformed tag");
-            const string mixedAssets = @"[{""tag_name"":""v0.2.4-beta.2"",""prerelease"":true,""draft"":false,""assets"":[
+            const string mixedAssets = @"[{""tag_name"":""v0.2.4-alpha.2"",""prerelease"":true,""draft"":false,""assets"":[
                 {""name"":""DIIISPL-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/foreign.msi""},
                 {""name"":""MagicKeys-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/magickeys.msi""}]}]";
             var mixed = new System.Web.Script.Serialization.JavaScriptSerializer()
@@ -201,7 +208,7 @@ namespace MagicKeys
                   !Updater.MatchesPackage(bridge, bridge, "0.2.4", family) &&
                   !Updater.MatchesPackage(bridge, previous, "0.2.3", family) &&
                   !Updater.MatchesPackage(previous, bridge, null, null), "wrong MSI accepted");
-            var beta = Updater.SelectRelease(new[] { UpdateItem("v0.3.0-beta.2", true) }, Settings.ChannelDev);
+            var beta = Updater.Read(UpdateItem("v0.3.0-beta.2", true));
             var stable = json.Serialize(new[] { UpdateItem("v0.3.0", false) });
             var next = json.Serialize(new[] { UpdateItem("v0.3.1", false) });
             foreach (string feed in new[] { Settings.ChannelStable, Settings.ChannelDev })

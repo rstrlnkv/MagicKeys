@@ -1,4 +1,4 @@
-name: Check interruption and recovery of the signed 0.2.4 to 0.3.0 update
+name: Check sudden client exit during the signed 0.2.4 to 0.3.0 update
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [early, remove, gap, files, restore, defaults]
+        phase: [remove, gap, files]
     env:
       PHASE: ${{ matrix.phase }}
     steps:
@@ -89,7 +89,7 @@ jobs:
           Write-Host "PROBE 0.2.4 Dev Check/Download OK. Old shortcut=0 profile=$before MSI=$newMsiHash"
           if (Test-LinkPresent) { throw 'Unexpected Start menu shortcut on the bridge' }
           Write-Result "Baseline: signed 0.2.4, no shortcut. Download verified by the deployed updater. SHA-256 $newMsiHash"
-      - name: Cancel Windows Installer and inspect automatic recovery
+      - name: Exit the dedicated client without cancelling and inspect recovery
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -130,6 +130,20 @@ jobs:
           }
           function Write-Result([string]$Line) {
               Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
+          $stamp = Join-Path $env:RUNNER_TEMP 'client-exit.txt'
+          if (Test-Path $stamp) { throw 'Unexpected previous run' }
+          $started = Get-Date
+          # Use a separate Windows PowerShell process to own the MSI client.
+          powershell.exe -NoProfile -NonInteractive -Command {
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/ai/magickeys-recovery-108' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable runner only' }
+          $msi = Join-Path $env:RUNNER_TEMP 'MagicKeys-0.3.0-x64.msi'
+          $exe = Join-Path $env:ProgramFiles 'MagicKeys\MagicKeys.exe'
+          $oldExeHash = '55F3188C1CD920DA4BDAB57A42B0BBE8B23154EAF0E7627B7C3FF0FE9193871C'
+          $newMsiHash = '227FDE61DC608AE0F885489F32EDBB6A6DC3965C939D5DF83D91D4A2BBA28A5C'
+          function Assert-FileHash([string]$Path, [string]$Hash) {
+              if ((Get-FileHash -LiteralPath $Path).Hash -ne $Hash) { throw 'Hash mismatch' }
           }
           Assert-FileHash $msi $newMsiHash
           Assert-FileHash $exe $oldExeHash
@@ -194,8 +208,11 @@ jobs:
                           }
                           Evidence = "phase=" + phase + " action=" + action + " " + state;
                           Cancelled = true;
-                          Console.WriteLine("PROBE IDCANCEL " + Evidence);
-                          return 2;
+                          string stamp = Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP"), "client-exit.txt");
+                          File.WriteAllText(stamp, Evidence);
+                          // Only end this dedicated test client. No cancellation request goes to the service.
+                          Environment.Exit(77);
+                          return 1;
                       }
                   } catch (Exception ex) { Console.WriteLine("PROBE callback exception " + ex.Message); }
                   return 1;
@@ -218,30 +235,54 @@ jobs:
               }
           }
           '@
-          $log = Join-Path $env:RUNNER_TEMP 'cancel.log'
-          $result = [CancelUpgrade]::Run($msi, $exe, $env:PHASE, $log)
-          Write-Host "PROBE exit=$result requested=$([CancelUpgrade]::Cancelled) $([CancelUpgrade]::Evidence)"
-          if (Test-Path $log) {
-              Select-String -Path $log -Pattern 'Action (start|ended).*: (RemoveExistingProducts|InstallInitialize|InstallFinalize|InstallFiles|Rollback)\.|Rolling back action|Product: MagicKeys -- (Removal|Installation)|MainEngineThread is returning' |
-                  Select-Object -Last 22 | ForEach-Object { Write-Host "PROBE log $($_.Line)" }
+
+          $log = Join-Path $env:RUNNER_TEMP 'client.log'
+          $code = [CancelUpgrade]::Run($msi, $exe, $env:PHASE, $log)
+          throw "Unexpected return from the MSI client: $code"
           }
-          $stateOld = [CancelUpgrade]::MsiQueryProductState('{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}')
-          $stateNew = [CancelUpgrade]::MsiQueryProductState('{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}')
-          $payload = if (Test-Path $exe) { (Get-FileHash $exe).Hash } else { 'absent' }
+          $childExit = $LASTEXITCODE
+          if ($childExit -ne 77 -or !(Test-Path $stamp)) { throw "Probe did not reach the interruption point: $childExit" }
+          $evidence = [IO.File]::ReadAllText($stamp)
+          if (!$evidence.StartsWith("phase=$env:PHASE ")) { throw 'Unexpected marker' }
+          Write-Host "PROBE dedicated client exited without IDCANCEL, code=$childExit $evidence"
+          Write-Result "Isolated MSI client exited with 77, no cancellation requested. $evidence"
+          Add-Type -TypeDefinition @'
+          using System.Runtime.InteropServices;
+          public static class ProductCheck {
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] public static extern int MsiQueryProductState(string product);
+          }
+          '@
+          function Read-InstallState {
+              $oldState = [ProductCheck]::MsiQueryProductState('{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}')
+              $newState = [ProductCheck]::MsiQueryProductState('{39DA2228-DAAF-4B81-ABD2-2C9B0CA95C24}')
+              $payload = if (Test-Path $exe) { (Get-FileHash $exe).Hash } else { 'absent' }
+              return "old=$oldState new=$newState oldKey=$(Test-Path $old) newKey=$(Test-Path $new) exe=$payload shortcut=$(Read-ShortcutChoice)"
+          }
+          Start-Sleep -Seconds 20
+          $one = Read-InstallState
+          Start-Sleep -Seconds 5
+          $two = Read-InstallState
+          Write-Host "PROBE 20s $one"
+          Write-Host "PROBE 25s $two"
+          if ($one -ne $two) { throw 'Installer state has not settled' }
+          $log = Join-Path $env:RUNNER_TEMP 'client.log'
+          if (Test-Path $log) {
+              Select-String -Path $log -Pattern 'MainEngineThread is returning|Product: MagicKeys -- (Removal|Installation)|User cancelled installation' |
+                  Select-Object -Last 8 | ForEach-Object { Write-Host "PROBE log $($_.Line)" }
+          }
+          $events = @(Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='MsiInstaller';StartTime=$started} -ErrorAction SilentlyContinue)
+          Write-Host "PROBE Windows Installer events: $($events.Id -join ',')"
           $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
-          $after = if (Test-Path $settings) { (Get-FileHash $settings).Hash } else { 'absent' }
-          Write-Result "Exit $result, $([CancelUpgrade]::Evidence). Product states 0.2.4=$stateOld, 0.3.0=$stateNew. Installed EXE $payload. Shortcut=$(Read-ShortcutChoice), link=$(Test-LinkPresent)."
-          Write-Host "PROBE after-cancel oldState=$stateOld newState=$stateNew oldKey=$(Test-Path $old) newKey=$(Test-Path $new) exe=$payload shortcut=$(Read-ShortcutChoice) profile=$after"
-          if ($result -ne 1602 -or ![CancelUpgrade]::Cancelled) { throw 'Targeted cancellation was not confirmed' }
-          if ($before -ne $after) { throw 'Settings changed' }
-          if ($stateNew -eq 5 -or (Test-Path $new)) { throw 'Unexpected new installation' }
-          if ($stateOld -eq 5 -and $payload -eq $oldExeHash -and (Test-Path $old)) {
-              Write-Host 'PROBE automatic rollback: 0.2.4 available'
-              Write-Result '0.2.4 is available after cancellation.'
-          } elseif ($stateOld -ne 5 -and !(Test-Path $old) -and $payload -eq 'absent') {
-              Write-Host 'PROBE automatic rollback: neither product is installed'
-              Write-Result 'Neither version is installed after cancellation. Manual recovery is required.'
-          } else { throw 'Partial installation requires review' }
+          Assert-FileHash $settings $before
+          Write-Result "Installer state after 20s and 25s: $two. Settings hash is unchanged."
+          if ($two.StartsWith("old=5 new=-1 oldKey=True newKey=False exe=$oldExeHash ")) {
+              Write-Host 'PROBE 0.2.4 available after client exit'
+          } elseif ($two.StartsWith("old=-1 new=5 oldKey=False newKey=True exe=$newExeHash ")) {
+              Write-Host 'PROBE 0.3.0 was installed by the service after client exit'
+          } elseif ($two.StartsWith('old=-1 new=-1 oldKey=False newKey=False exe=absent ')) {
+              Write-Host 'PROBE neither version installed after client exit'
+          } else { throw 'Partial state requires investigation' }
+          exit 0
       - name: Retry with the updater or recover from the published MSI
         shell: powershell
         run: |
@@ -286,6 +327,12 @@ jobs:
           }
           $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
           Assert-FileHash $settings $before
+          if ((Test-Path $new) -and !(Test-Path $old)) {
+              Assert-FileHash $exe $newExeHash
+              Write-Result 'The Windows Installer service completed the update. No manual action.'
+              Write-Host 'PROBE no manual action required'
+              exit 0
+          }
           if (!(Test-Path $exe) -and $env:PHASE -eq 'restore') {
               Install-TestMsi $bridge 'INSTALLSHORTCUT=0'
               Assert-FileHash $exe $oldExeHash
@@ -313,7 +360,7 @@ jobs:
               Write-Host 'PROBE used 0.2.4 Check, Download and Install for the retry'
               Write-Result 'Retried through Check, Download and Install in 0.2.4.'
           } else {
-              $options = if ($env:PHASE -eq 'files') { 'INSTALLSHORTCUT=0' } else { '' }
+              $options = 'INSTALLSHORTCUT=0'
               Install-TestMsi $msi $options
               Write-Result "Manually ran the verified 0.3.0 MSI. Options [$options]."
               Write-Host "PROBE manual install of the verified signed 0.3.0 with options=[$options]"

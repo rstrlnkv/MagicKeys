@@ -13,6 +13,7 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Windows Installer restores the previous version of MagicKeys when an upgrade rolls back, even after the executable has been replaced.
 - Update checks include older pages of GitHub releases and verify the signed installer's product and version before starting it.
 
 ## [0.2.4] - 2026-12-10

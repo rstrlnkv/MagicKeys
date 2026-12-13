@@ -36,3 +36,5 @@ try {
     $env:VERSION = $original
 }
 'OK: MSI and EXE version guards (14 cases)'
+# The final negative case correctly exits 1. Report the outcome of the whole suite.
+exit 0

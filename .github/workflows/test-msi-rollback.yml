@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        base: ['0.3.0']
-        test: ['cancel-gap', 'exit-files', 'cancel-restore']
+        base: ['0.2.4', '0.3.0']
+        test: ['cancel-early', 'cancel-remove', 'cancel-gap', 'cancel-files', 'cancel-defaults', 'cancel-restore', 'exit-remove', 'exit-gap', 'exit-files']
     env:
       BASE: ${{ matrix.base }}
       TEST: ${{ matrix.test }}

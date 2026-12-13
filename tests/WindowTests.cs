@@ -87,6 +87,7 @@ namespace MagicKeys
             HookFailureIsSaid();
             NoGlyphsMissingFromFont();
             ChannelButtons();
+            AboutBuild();
             FnNoteAboveTwelve();
             PhysNoteAnsiIsNotDetected();
             ManualChoiceDoesNotInventDetection();
@@ -776,6 +777,66 @@ namespace MagicKeys
             var items = node as ItemsControl;
             if (items != null && !(node is ComboBox))
                 foreach (object o in items.Items) Words(o, bad);
+        }
+
+        static void AboutBuild()
+        {
+            Console.WriteLine("== сборка на странице «О программе» ==");
+            foreach (BuildChannel channel in Enum.GetValues(typeof(BuildChannel)))
+            {
+                string id = channel == BuildChannel.Stable ? "002E135" : "002E135aa";
+                var card = MainWindow.AboutNumbers(channel, id);
+                card.Measure(new Size(420, 200));
+                card.Arrange(new Rect(0, 0, 420, card.DesiredSize.Height));
+                var texts = new List<TextBlock>();
+                Texts(card, texts);
+                string expected = channel == BuildChannel.Stable ? null : channel.ToString().ToUpperInvariant();
+                var version = texts.Find(t => t.Text == BuildInfo.Version);
+                var caption = texts.Find(t => t.Text == "ВЕРСИЯ");
+                Check(channel + " показывает версию и полный ID",
+                      version != null && texts.Exists(t => t.Text == id && t.ActualWidth > 0),
+                      "нет версии или сборки");
+                Check(channel + " показывает только нужный бейдж",
+                      texts.Count == (expected == null ? 4 : 5) &&
+                      (expected == null || texts.Exists(t => t.Text == expected && t.ActualWidth > 0 &&
+                          t.Visibility == Visibility.Visible && t.Parent is Border)),
+                      "неверный бейдж");
+                if (channel == BuildChannel.Stable)
+                    Check("Stable не оставляет места под бейдж",
+                          version != null && caption != null &&
+                          Math.Abs(version.TranslatePoint(new Point(version.ActualWidth / 2, 0), card).X -
+                                   caption.TranslatePoint(new Point(caption.ActualWidth / 2, 0), card).X) < 1,
+                          "версия сдвинута относительно подписи");
+            }
+
+            var nav = (ListBox)typeof(MainWindow).GetField("_nav", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_win);
+            Settings saved = _s.Snapshot();
+            int previous = nav.SelectedIndex;
+            try
+            {
+                nav.SelectedItem = "О программе";
+                foreach (string feed in new[] { "Dev", "Stable" })
+                {
+                    var buttons = new List<Button>();
+                    Buttons(Shown(), buttons);
+                    buttons.Find(b => TitleOf(b) == feed).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    _win.Rebuild();
+                    var page = (FrameworkElement)Shown();
+                    page.Measure(new Size(520, Double.PositiveInfinity));
+                    page.Arrange(new Rect(0, 0, 520, page.DesiredSize.Height));
+                    var texts = new List<TextBlock>();
+                    Texts(page, texts);
+                    var badges = texts.FindAll(t => t.Text == "DEV" || t.Text == "BETA" || t.Text == "STABLE");
+                    Check("Подписка " + feed + " не меняет установленную сборку",
+                          _s.UpdateChannel == feed.ToLowerInvariant() &&
+                          texts.Exists(t => t.Text == BuildInfo.Version) &&
+                          texts.Exists(t => t.Text == (BuildInfo.BuildIdentifier ?? BuildInfo.Number)) &&
+                          (BuildInfo.Channel == BuildChannel.Stable ? badges.Count == 0 :
+                           badges.Count == 1 && badges[0].Text == BuildInfo.Channel.ToString().ToUpperInvariant()),
+                          "карточка зависит от подписки");
+                }
+            }
+            finally { Restore(saved); nav.SelectedIndex = previous; }
         }
 
         /// <summary>

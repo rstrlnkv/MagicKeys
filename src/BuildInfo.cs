@@ -2,6 +2,7 @@
 // Copyright (C) 2026 r.strlnkv
 // Свободная программа под GNU General Public License v3 или новее; см. LICENSE.
 
+using System;
 using System.Reflection;
 
 // Сведения о версии в свойствах файла. Без них Windows показывала «0.0.0.0» и пустое
@@ -18,15 +19,20 @@ using System.Reflection;
 
 namespace MagicKeys
 {
-    /// <summary>
-    /// Чем себя называет эта сборка.
-    ///
-    /// Версия правится руками при выпуске: она говорит «что это». Номер сборки лежит
-    /// в BuildInfo.g.cs, который создаёт build.cmd, и говорит «какая по счёту» — это
-    /// число коммитов, оно растёт само и не требует ведения вручную.
-    /// </summary>
+    // Канал установленной сборки. Подписка на обновления хранится отдельно в Settings.
+    internal enum BuildChannel { Dev, Beta, Stable }
+
+    /// <summary>Версия EXE и MSI. Номер, ID и канал добавляет build.cmd в BuildInfo.g.cs.</summary>
     internal static partial class BuildInfo
     {
         public const string Version = "0.2.4";
+        public const string UpgradeCode = "A32F9840-B221-44E1-85E5-02D76E790FA2";
+
+        internal static Version ProductVersion(string value)
+        {
+            Version v;
+            return System.Version.TryParse(value, out v) && v.Build >= 0 && v.Revision < 0 &&
+                   v.Major <= 255 && v.Minor <= 255 && v.Build <= 65535 && v.ToString() == value ? v : null;
+        }
     }
 }

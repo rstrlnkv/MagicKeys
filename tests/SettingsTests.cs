@@ -22,6 +22,79 @@ namespace MagicKeys
         static int _pass, _fail;
         static readonly List<string> _fails = new List<string>();
 
+        static void BuildIdentity()
+        {
+            Check("Build IDs preserve leading zeroes, the minor boundary and both letter rollovers",
+                  BuildMetadata.Identifier(new Version(0, 2, 0), 42, 0) == "002A42" &&
+                  BuildMetadata.Identifier(new Version(1, 3, 1), 2457, 3) == "103B2457c" &&
+                  BuildMetadata.Identifier(new Version(1, 99, 25), 21, 26) == "199Z21z" &&
+                  BuildMetadata.Identifier(new Version(1, 100, 26), 22, 27) == "1M100AA22aa" &&
+                  BuildMetadata.Identifier(new Version(11, 0, 27), 23, 1) == "1100AB23a", "wrong encoding");
+
+            const string sha = "0123456789abcdef0123456789abcdef01234567";
+            foreach (string branch in new[] { "dev", "beta", "stable", "ai/test", "", "v0.2.4" })
+            {
+                var local = BuildMetadata.Resolve(branch, sha, 42, null);
+                var expected = branch == "stable" ? BuildChannel.Stable : branch == "beta" ? BuildChannel.Beta : BuildChannel.Dev;
+                Check("Local build has a channel but no reservation on " + (branch == "" ? "detached HEAD" : branch),
+                      local.Channel == expected && local.Number == 42 && local.BuildIdentifier == null, "wrong local identity");
+            }
+            Check("Source archives have no invented reservation",
+                  BuildMetadata.Resolve("", "", 0, null).Number == 0, "missing Git fallback");
+
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var version = new Version(BuildInfo.Version);
+            var plan = new Dictionary<string, object> {
+                { "status", "reserved" }, { "project", "magickeys" }, { "family", BuildInfo.UpgradeCode },
+                { "version", BuildInfo.Version }, { "sourceVersion", BuildInfo.Version }, { "platformCheck", "msi" },
+                { "source", sha }, { "channel", "DEV" }, { "stage", "DEV" }, { "gitCount", 42 },
+                { "buildNumber", 135 }, { "revision", 2 }, { "iteration", 1 }, { "request", "bid1-1-test" },
+                { "buildIdentifier", BuildMetadata.Identifier(version, 135, 2) }
+            };
+            var dev = BuildMetadata.Resolve("", sha, 42, json.Serialize(plan));
+            Check("Detached build uses the supplied reservation rather than Git count or iteration",
+                  dev.Channel == BuildChannel.Dev && dev.Number == 135 && dev.BuildIdentifier.EndsWith("135b"), "wrong DEV");
+            RejectBuild(plan, "branch mismatch", "stable", sha);
+            RejectBuild(plan, "different commit", "dev", new string('b', 40));
+            foreach (string key in new[] { "status", "project", "family", "version", "sourceVersion", "platformCheck",
+                                           "buildIdentifier", "stage", "gitCount", "request" })
+            {
+                object saved = plan[key];
+                plan[key] = "preview";
+                RejectBuild(plan, key, "dev", sha);
+                plan[key] = saved;
+            }
+            plan["channel"] = plan["stage"] = "BETA";
+            RejectBuild(plan, "closed BETA distribution", "beta", sha);
+            plan["channel"] = "STABLE";
+            plan["stage"] = "RC";
+            RejectBuild(plan, "RC with DEV revision", "stable", sha);
+            plan["revision"] = 0;
+            plan["buildIdentifier"] = BuildMetadata.Identifier(version, 135, 0);
+            var rc = BuildMetadata.Resolve("", sha, 42, json.Serialize(plan));
+            Check("RC uses Stable metadata without a suffix",
+                  rc.Channel == BuildChannel.Stable && rc.BuildIdentifier.EndsWith("135"), "wrong RC");
+            plan["stage"] = "STABLE";
+            Check("Stable keeps the RC identifier",
+                  BuildMetadata.Resolve("stable", sha, 42, json.Serialize(plan)).BuildIdentifier == rc.BuildIdentifier, "wrong Stable");
+            plan["iteration"] = 2;
+            plan["request"] = "bid1-2-test";
+            RejectBuild(plan, "unexpected Stable iteration", "stable", sha);
+            plan["iteration"] = 1;
+            plan["request"] = "bid1-1-test";
+            plan["buildNumber"] = 41;
+            plan["buildIdentifier"] = BuildMetadata.Identifier(version, 41, 0);
+            RejectBuild(plan, "reservation below the source count", "stable", sha);
+        }
+
+        static void RejectBuild(Dictionary<string, object> plan, string reason, string branch, string sha)
+        {
+            bool rejected = false;
+            try { BuildMetadata.Resolve(branch, sha, 42, new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(plan)); }
+            catch (InvalidDataException) { rejected = true; }
+            Check("Reject build metadata with " + reason, rejected, "accepted");
+        }
+
         static void UpdaterReleaseSelection()
         {
             var legacy = UpdateItem("v0.2.4", true);
@@ -44,7 +117,7 @@ namespace MagicKeys
                   Updater.SelectRelease(new[] { UpdateItem("v0.2.5-beta.01", true), UpdateItem("v0.2.5.1", false),
                       UpdateItem("v00.2.5", false), UpdateItem("v0.2.5-rc.1", true), stable }, Settings.ChannelDev).Tag == "v0.2.4",
                   "accepted malformed tag");
-            const string mixedAssets = @"[{""tag_name"":""v0.2.4-beta.2"",""prerelease"":true,""assets"":[
+            const string mixedAssets = @"[{""tag_name"":""v0.2.4-beta.2"",""prerelease"":true,""draft"":false,""assets"":[
                 {""name"":""DIIISPL-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/foreign.msi""},
                 {""name"":""MagicKeys-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/magickeys.msi""}]}]";
             var mixed = new System.Web.Script.Serialization.JavaScriptSerializer()
@@ -73,13 +146,90 @@ namespace MagicKeys
             Check("Drafts and releases without a usable MSI are skipped",
                   Updater.SelectRelease(new[] { noMsi, insecure, draft, stable }, Settings.ChannelStable).Tag == "v0.2.4",
                   "selected an unusable release");
+
+            var unknown = UpdateItem("v0.3.0", true);
+            unknown.Remove("prerelease");
+            var malformed = UpdateItem("v0.3.1", true);
+            malformed["prerelease"] = "false";
+            var badDraft = UpdateItem("v0.3.2", false);
+            badDraft["draft"] = "no";
+            Check("Missing or non-boolean GitHub flags cannot turn a release into Stable",
+                  Updater.SelectRelease(new[] { unknown, malformed, badDraft }, Settings.ChannelStable) == null,
+                  "accepted ambiguous flags");
+            Check("Canonical prerelease ordinals start at one",
+                  Updater.SelectRelease(new[] { UpdateItem("v0.3.0-alpha.0", true), UpdateItem("v0.3.0-beta.0", true) },
+                      Settings.ChannelDev) == null, "accepted zero");
+            Check("MSI limits apply before ranking",
+                  Updater.SelectRelease(new[] { UpdateItem("v256.0.0", false), UpdateItem("v1.256.0", false),
+                      UpdateItem("v1.0.65536", false), UpdateItem("v255.255.65535", false) },
+                      Settings.ChannelStable).Tag == "v255.255.65535", "out of range");
+            var settings = new Settings { UpdateChannel = "beta" };
+            settings.Normalize();
+            Check("Beta is not an available subscription", settings.UpdateChannel == Settings.ChannelStable, settings.UpdateChannel);
+        }
+
+        static void UpdateOffers()
+        {
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var previous = new Version(0, 2, 3);
+            var bridge = new Version(0, 2, 4);
+            var history = json.Serialize(new[] { UpdateItem("v0.2.4", true), UpdateItem("v0.2.3", true) });
+            string error;
+            var found = Updater.Check(Settings.ChannelDev, previous, delegate { return history; }, out error);
+            Check("Dev 0.2.3 discovers the bare 0.2.4 prerelease and its matching MSI",
+                  found != null && found.Tag == "v0.2.4" && found.Channel == BuildChannel.Dev && found.FileName == "MagicKeys-0.2.4-x64.msi",
+                  error ?? "lost bridge");
+            Check("Stable subscription hides both historical Dev releases",
+                  Updater.Check(Settings.ChannelStable, previous, delegate { return history; }, out error) == null, "offered Dev");
+            Check("No repeat after the bridge",
+                  Updater.Check(Settings.ChannelDev, bridge, delegate { return history; }, out error) == null, "repeated");
+            string alpha = json.Serialize(new[] { UpdateItem("v0.2.5-alpha.1", true), UpdateItem("v0.2.4", true) });
+            found = Updater.Check(Settings.ChannelDev, bridge, delegate { return alpha; }, out error);
+            Check("Dev discovers a canonical alpha after the bridge while Stable skips it",
+                  found != null && found.Tag == "v0.2.5-alpha.1" && found.Channel == BuildChannel.Dev &&
+                  Updater.Check(Settings.ChannelStable, bridge, delegate { return alpha; }, out error) == null,
+                  "wrong channel for alpha");
+            Check("A higher prerelease ordinal cannot upgrade an occupied MSI base",
+                  Updater.Check(Settings.ChannelDev, new Version(0, 2, 5), delegate { return alpha; }, out error) == null,
+                  "repeated ProductVersion");
+            string family = "{" + BuildInfo.UpgradeCode + "}";
+            Check("Signed package must match the MSI family, selected version and upgrade direction",
+                  Updater.MatchesPackage(previous, bridge, "0.2.4", family) &&
+                  !Updater.MatchesPackage(previous, bridge, "0.2.4", Guid.Empty.ToString()) &&
+                  !Updater.MatchesPackage(previous, bridge, "0.2.40", family) &&
+                  !Updater.MatchesPackage(previous, bridge, "0.2.4.1", family) &&
+                  !Updater.MatchesPackage(bridge, bridge, "0.2.4", family) &&
+                  !Updater.MatchesPackage(bridge, previous, "0.2.3", family) &&
+                  !Updater.MatchesPackage(previous, bridge, null, null), "wrong MSI accepted");
+            var beta = Updater.SelectRelease(new[] { UpdateItem("v0.3.0-beta.2", true) }, Settings.ChannelDev);
+            var stable = json.Serialize(new[] { UpdateItem("v0.3.0", false) });
+            var next = json.Serialize(new[] { UpdateItem("v0.3.1", false) });
+            foreach (string feed in new[] { Settings.ChannelStable, Settings.ChannelDev })
+            {
+                Check("BETA to STABLE cannot replace the same MSI base on " + feed,
+                      Updater.Check(feed, beta.Version, delegate { return stable; }, out error) == null, "same ProductVersion");
+                found = Updater.Check(feed, beta.Version, delegate { return next; }, out error);
+                Check("BETA to STABLE can discover a higher MSI base on " + feed,
+                      found != null && found.Tag == "v0.3.1" && found.Channel == BuildChannel.Stable, "missing");
+            }
+            var invalid = new object[20];
+            invalid[0] = 123;
+            invalid[1] = UpdateItem("v9.0.0-alpha.1", true);
+            invalid[2] = UpdateItem("v0.2.5", false);
+            found = Updater.Check(Settings.ChannelStable, bridge,
+                delegate(int page) { return page == 1 ? json.Serialize(invalid) : next; }, out error);
+            Check("Later pages can contain a newer eligible MSI", found != null && found.Tag == "v0.3.1", error ?? "missed page");
+            Check("Empty list is distinct from a failed fetch",
+                  Updater.Check(Settings.ChannelDev, bridge, delegate { return "[]"; }, out error) == null && error == null &&
+                  Updater.Check(Settings.ChannelDev, bridge, delegate { throw new IOException(); }, out error) == null && error != null,
+                  "ambiguous result");
         }
 
         static Dictionary<string, object> UpdateItem(string tag, bool early, string url = "https://example.test/MagicKeys.msi", string name = null)
         {
             return new Dictionary<string, object>
             {
-                { "tag_name", tag }, { "prerelease", early },
+                { "tag_name", tag }, { "prerelease", early }, { "draft", false },
                 { "assets", new System.Collections.ArrayList
                     {
                         new Dictionary<string, object> { { "name", name ?? ("MagicKeys-" + tag.TrimStart('v').Split('-')[0] + "-x64.msi") }, { "browser_download_url", url } }
@@ -91,7 +241,9 @@ namespace MagicKeys
         static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
+            BuildIdentity();
             UpdaterReleaseSelection();
+            UpdateOffers();
             if (args.Length == 1 && args[0] == "--updater-only")
             {
                 Console.WriteLine("Updater checks: " + _pass + " passed, " + _fail + " failed");
@@ -2960,11 +3112,8 @@ namespace MagicKeys
             Check("выключенные сочетания помнятся поимённо",
                   !s.MacEnabled("copy") && !s.MacEnabled("paste") && s.MacEnabled("cut"), "MacEnabled врёт");
 
-            // Сохранение и чтение: что записали, то и читается. Пишем в настоящий файл —
-            // другого пути у программы нет, — а прежний возвращаем как был.
-            byte[] before = null;
-            try { if (File.Exists(Settings.FilePath)) before = File.ReadAllBytes(Settings.FilePath); }
-            catch { }
+            // Стенд работает только в своей временной папке.
+            if (Settings.Folder != Settings.TestFolder) throw new InvalidOperationException("Unexpected settings path");
             try
             {
                 Settings w = new Settings();
@@ -2973,8 +3122,11 @@ namespace MagicKeys
                 w.MacShortcutsOff = new string[] { "copy" };
                 w.LayoutBindings = new LayoutBinding[] { new LayoutBinding { Lang = "0419", Layout = "ru" } };
                 w.AppleLayoutEnabled = true;
+                w.UpdateChannel = Settings.ChannelDev;
                 w.Save();
                 Settings r = Settings.Load();
+                Check("подписка Dev сохраняется независимо от сборки",
+                      r.UpdateChannel == Settings.ChannelDev, r.UpdateChannel);
                 Check("настройки переживают запись и чтение",
                       r.MapCapsLock == ModKey.LCtrl && r.FKeys[3] == "key.escape"
                       && !r.MacEnabled("copy") && r.AppleLayoutEnabled
@@ -2984,12 +3136,8 @@ namespace MagicKeys
             catch (Exception e) { Check("настройки переживают запись и чтение", false, e.Message); }
             finally
             {
-                try
-                {
-                    if (before != null) File.WriteAllBytes(Settings.FilePath, before);
-                    else File.Delete(Settings.FilePath);
-                }
-                catch { }
+                File.Delete(Settings.FilePath);
+                if (Directory.Exists(Settings.TestFolder)) Directory.Delete(Settings.TestFolder);
             }
         }
     }

@@ -2868,7 +2868,7 @@ namespace MagicKeys
 
         /// <summary>
         /// О программе. Склад тот же, что у соседних программ: крупный значок, название,
-        /// одна строка о том, что это, три числа, автор, ссылка на исходники и подвал.
+        /// одна строка о том, что это, версия и сборка, автор, ссылка на исходники и подвал.
         ///
         /// Здесь нарочно нет ни перечня возможностей, ни объяснения лицензии. Человек
         /// заходит сюда за версией и за тем, куда написать, — а не читать про программу,
@@ -2888,7 +2888,7 @@ namespace MagicKeys
             column.Children.Add(AboutMark());
             column.Children.Add(AboutName());
             column.Children.Add(AboutTagline());
-            column.Children.Add(AboutNumbers());
+            column.Children.Add(AboutNumbers(BuildInfo.Channel, BuildInfo.BuildIdentifier));
             column.Children.Add(AboutAuthor());
             column.Children.Add(AboutUpdate());
             column.Children.Add(StartupCard());
@@ -2975,14 +2975,15 @@ namespace MagicKeys
         }
 
         /// <summary>Два числа в строку: версия и номер сборки.</summary>
-        private static UIElement AboutNumbers()
+        internal static Border AboutNumbers(BuildChannel channel, string identifier)
         {
             var grid = new Grid();
             for (int i = 0; i < 2; i++)
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            AboutNumber(grid, 0, BuildInfo.Version, "ВЕРСИЯ");
-            AboutNumber(grid, 1, BuildInfo.Number, "СБОРКА");
+            string badge = channel == BuildChannel.Stable ? null : channel.ToString().ToUpperInvariant();
+            AboutNumber(grid, 0, BuildInfo.Version, "ВЕРСИЯ", badge);
+            AboutNumber(grid, 1, identifier ?? BuildInfo.Number, identifier == null ? "ЛОКАЛЬНАЯ СБОРКА" : "СБОРКА", null);
 
             return new Border
             {
@@ -2993,17 +2994,33 @@ namespace MagicKeys
             };
         }
 
-        private static void AboutNumber(Grid grid, int column, string value, string caption)
+        private static void AboutNumber(Grid grid, int column, string value, string caption, string badge)
         {
             var box = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
 
-            box.Children.Add(new TextBlock
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(new TextBlock
             {
                 Text = value,
                 FontSize = 22,
-                FontWeight = FontWeights.SemiBold,
-                HorizontalAlignment = HorizontalAlignment.Center
+                FontWeight = FontWeights.SemiBold
             });
+            if (badge != null)
+            {
+                var label = new TextBlock { Text = badge, FontSize = 10, FontWeight = FontWeights.Bold };
+                label.SetResourceReference(TextBlock.ForegroundProperty, "BadgeUpdText");
+                var chip = new Border
+                {
+                    Child = label, VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(7, 3, 7, 4),
+                    CornerRadius = new CornerRadius(4)
+                };
+                chip.SetResourceReference(Border.BackgroundProperty, "BadgeUpdBg");
+                row.Children.Add(chip);
+            }
+            // Длинный ID должен поместиться целиком даже при узком окне.
+            box.Children.Add(new Viewbox { Child = row, StretchDirection = StretchDirection.DownOnly,
+                                           HorizontalAlignment = HorizontalAlignment.Center });
 
             var small = new TextBlock
             {
@@ -3296,7 +3313,6 @@ namespace MagicKeys
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string error;
-                Updater.Checked = false;
                 Updater.Release found = Updater.Check(channel, out error);
                 ToWindow(delegate
                 {
@@ -3323,7 +3339,7 @@ namespace MagicKeys
                     else if (error != null) _updStatus.Text = error;
                     else
                     {
-                        _updStatus.Text = "Установлена последняя версия";
+                        _updStatus.Text = "Доступных обновлений нет";
                         _updAction.Content = "Проверить";
                     }
                 });

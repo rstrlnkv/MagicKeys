@@ -308,11 +308,11 @@ jobs:
           if ($select.Invoke($null,$arguments) -or $arguments[3]) { throw 'Stable must not see the DEV fixture' }
           Write-Host 'PROBE Installed 0.3.0 Check with synthetic feed selected v0.3.1-alpha.1 for Dev only'
           $package = $type.GetMethod('CheckPackage',$privateStatic)
-          if (!$package.Invoke($null,[object[]]@($msi,$current,$offer.Version))) { throw '0.3.1 product/version mismatch' }
-          if ($package.Invoke($null,[object[]]@($bridge,$current,$offer.Version))) { throw 'Same product version was accepted' }
+          if (!$package.Invoke($null,[object[]]@($msi.PSObject.BaseObject,$current,$offer.Version))) { throw '0.3.1 product/version mismatch' }
+          if ($package.Invoke($null,[object[]]@($bridge.PSObject.BaseObject,$current,$offer.Version))) { throw 'Same product version was accepted' }
           $signature = $type.GetMethod('SignatureProblem',$privateStatic)
-          if ($signature.Invoke($null,[object[]]@($bridge))) { throw 'Installed updater rejected the original signature' }
-          $problem = $signature.Invoke($null,[object[]]@($msi))
+          if ($signature.Invoke($null,[object[]]@($bridge.PSObject.BaseObject))) { throw 'Installed updater rejected the original signature' }
+          $problem = $signature.Invoke($null,[object[]]@($msi.PSObject.BaseObject))
           if ($problem -cne (-join [char[]]@(1091,32,1091,1089,1090,1072,1085,1086,1074,1097,1080,1082,1072,32,1085,1077,1090,32,1087,1086,1076,1087,1080,1089,1080,32,8212,32,1089,1082,1072,1095,1072,1081,1090,1077,32,1074,1099,1087,1091,1089,1082,32,1079,1072,1085,1086,1074,1086))) { throw "Expected unsigned rejection, received $problem" }
           Write-Host "PROBE 0.3.1 passed MSI family/version validation and failed the normal signature check as expected. $problem"
           $liveCheck = $type.GetMethod('Check',$public)
@@ -326,7 +326,7 @@ jobs:
           $arguments = [object[]]@('dev',$current,$fetch,$null)
           $wrongAsset = $select.Invoke($null,$arguments)
           if ($wrongAsset.FileUrl -cne $oldUrl -or $arguments[3]) { throw 'Wrong asset fixture' }
-          $arguments = [object[]]@($wrongAsset,$null)
+          $arguments = [object[]]@($wrongAsset.PSObject.BaseObject,$null)
           $result = $type.GetMethod('Download',$public).Invoke($null,$arguments)
           if ($result -or $arguments[1] -cne (-join [char[]]@(1091,1089,1090,1072,1085,1086,1074,1097,1080,1082,32,1085,1077,32,1089,1086,1086,1090,1074,1077,1090,1089,1090,1074,1091,1077,1090,32,1074,1099,1087,1091,1089,1082,1091,32,77,97,103,105,99,75,101,121,115,32,1080,1083,1080,32,1077,1075,1086,32,1074,1077,1088,1089,1080,1103,32,1085,1077,32,1085,1086,1074,1077,1077,32,1091,1089,1090,1072,1085,1086,1074,1083,1077,1085,1085,1086,1081))) { throw "Wrong version was not rejected by Download. $($arguments[1])" }
           if ((Test-Path "$env:TEMP\MagicKeys-update\MagicKeys-0.3.1-x64.msi") -or (Test-Path $new) -or !(Test-Path $old)) { throw 'Unexpected downloaded file or registration' }

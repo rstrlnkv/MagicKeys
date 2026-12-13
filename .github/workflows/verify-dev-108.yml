@@ -49,7 +49,8 @@ jobs:
           $check = $u.GetMethod('Check', $flags)
           $arguments = [object[]]@('stable', $null)
           $stable = $check.Invoke($null, $arguments)
-          if ($stable -or $arguments[1] -notlike '*стабильного*') { throw "Unexpected Stable result $($arguments[1])" }
+          # Match the Russian 'no stable releases' response in an ASCII Windows PowerShell script.
+          if ($stable -or !$u::Checked -or $arguments[1] -notmatch '\u0441\u0442\u0430\u0431\u0438\u043b\u044c\u043d\u043e\u0433\u043e') { throw "Unexpected Stable result $($arguments[1])" }
           $arguments = [object[]]@($s.UpdateChannel, $null)
           $offer = $check.Invoke($null, $arguments)
           if ($offer.Tag -cne 'v0.3.0-alpha.1' -or !$offer.Early -or $offer.FileUrl -cne 'https://github.com/rstrlnkv/MagicKeys/releases/download/v0.3.0-alpha.1/MagicKeys-0.3.0-x64.msi') {

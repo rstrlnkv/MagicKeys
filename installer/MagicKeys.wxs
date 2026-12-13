@@ -33,8 +33,9 @@
 
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Новая версия заменяет прежнюю, а не встаёт рядом с ней. -->
+    <!-- Удаляем прежнюю версию внутри транзакции, чтобы при откате Windows восстановила её. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="Уже установлена более новая версия MagicKeys." />
 
     <!--

@@ -46,6 +46,19 @@ if ($LASTEXITCODE) { throw 'The bridge could not create the test profile.' }
 $before = (Get-FileHash -LiteralPath $settings).Hash
 Write-Host 'Installed v0.2.4 and saved a custom F1 mapping and Dev subscription.'
 
+# Verify rollback before retrying. A successful retry alone could hide a missing installation.
+$oldHash = (Get-FileHash -LiteralPath $installed).Hash
+Add-Type -Path "$PSScriptRoot\MsiRollbackTest.cs"
+[MsiRollbackTest]::CancelAfterReplacement($candidate.FullName, $installed, $exe.FullName)
+if (!(Test-Path -LiteralPath $bridge) -or !(Test-Path -LiteralPath $installed) -or
+    (Get-ItemProperty -LiteralPath $bridge).DisplayVersion -ne '0.2.4' -or
+    (Get-FileHash -LiteralPath $installed).Hash -ne $oldHash -or
+    (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\MagicKeys').ShortcutChoice -ne '0' -or
+    (Get-FileHash -LiteralPath $settings).Hash -ne $before) {
+    throw 'MSI rollback did not restore the previous installation and settings after EXE replacement.'
+}
+Write-Host 'Cancelled after EXE replacement. The 0.2.4 registration, EXE, shortcut choice and settings were restored.'
+
 Install-TestPackage $candidate.FullName ''
 if ((Test-Path -LiteralPath $bridge) -or (Get-Item -LiteralPath $installed).VersionInfo.FileVersion -ne $version -or
     (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $exe.FullName).Hash) {

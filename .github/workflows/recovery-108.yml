@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [early, gap, files, restore]
+        phase: [early, remove, gap, files, restore, defaults]
     env:
       PHASE: ${{ matrix.phase }}
     steps:
@@ -54,6 +54,12 @@ jobs:
               }
               return 'absent'
           }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
           foreach ($p in @((Split-Path $exe), (Split-Path $settings), $old, $new, 'HKLM:\SOFTWARE\MagicKeys')) {
               if (Test-Path -LiteralPath $p) { throw 'Expected a clean VM' }
           }
@@ -81,6 +87,8 @@ jobs:
           [IO.File]::Copy($downloaded, $msi, $false)
           Assert-FileHash $msi $newMsiHash
           Write-Host "PROBE 0.2.4 Dev Check/Download OK. Old shortcut=0 profile=$before MSI=$newMsiHash"
+          if (Test-LinkPresent) { throw 'Unexpected Start menu shortcut on the bridge' }
+          Write-Result "Baseline: signed 0.2.4, no shortcut. Download verified by the deployed updater. SHA-256 $newMsiHash"
       - name: Cancel Windows Installer and inspect automatic recovery
         shell: powershell
         run: |
@@ -117,6 +125,12 @@ jobs:
               }
               return 'absent'
           }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
           Assert-FileHash $msi $newMsiHash
           Assert-FileHash $exe $oldExeHash
           Add-Type -TypeDefinition @'
@@ -136,7 +150,7 @@ jobs:
               [DllImport("msi.dll", CharSet=CharSet.Unicode)] public static extern int MsiQueryProductState(string product);
               static string phase, exe, action, previousState;
               static readonly Handler handler = OnEvent;
-              static bool removing;
+              static bool removing, removedFiles, outerInit;
               public static bool Cancelled;
               public static string Evidence;
               static int OnEvent(IntPtr context, uint message, uint record) {
@@ -148,6 +162,10 @@ jobs:
                           if (MsiRecordGetString(record, 1, text, ref size) == 0) {
                               action = text.ToString();
                               if (action == "RemoveExistingProducts") removing = true;
+                              if (action == "InstallInitialize" && removedFiles) outerInit = true;
+                              if (action == "RemoveExistingProducts" || action == "InstallInitialize" || action == "InstallFinalize"
+                                  || action == "InstallFiles" || action == "RemoveFiles" || action == "RegisterProduct")
+                                  Console.WriteLine("PROBE action=" + action + " removedFiles=" + removedFiles + " outerInit=" + outerInit);
                           }
                       }
                       if (kind != 10 || Cancelled) return 1;
@@ -155,15 +173,25 @@ jobs:
                       long length = file.Exists ? file.Length : 0;
                       bool old;
                       using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9B20C836-3CA8-4B82-AB86-E2E2FBC4D99E}")) old = k != null;
-                      string state = "oldKey=" + old + " exeBytes=" + length + " removalStarted=" + removing;
+                      if (removing && !old && length == 0 && action == "RemoveFiles") removedFiles = true;
+                      string state = "oldKey=" + old + " exeBytes=" + length + " removalStarted=" + removing + " outerInit=" + outerInit;
                       if (state != previousState) {
                           Console.WriteLine("PROBE progress action=" + action + " " + state);
                           previousState = state;
                       }
                       bool early = phase == "early" && !removing && old && length == 539480;
-                      bool gap = (phase == "gap" || phase == "restore") && removing && !old && length == 0 && action != "RemoveExistingProducts";
-                      bool late = phase == "files" && removing && !old && length == 542040;
-                      if (early || gap || late) {
+                      bool during = phase == "remove" && removedFiles && action == "RemoveFiles" && length == 0;
+                      bool gap = phase == "gap" && outerInit && !old && length == 0;
+                      bool late = (phase == "files" || phase == "restore" || phase == "defaults") && removing && !old && length == 542040;
+                      if (early || during || gap || late) {
+                          if (late) {
+                              using (var stream = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                              using (var digest = System.Security.Cryptography.SHA256.Create()) {
+                                  var hash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "");
+                                  if (hash != "35C3118E80C7005D1918F4AF1B9D3BAA02D4AF3DBF8C08D23F986D71EA5B1953") return 1;
+                                  Console.WriteLine("PROBE verified signed 0.3.0 EXE before cancellation: " + hash);
+                              }
+                          }
                           Evidence = "phase=" + phase + " action=" + action + " " + state;
                           Cancelled = true;
                           Console.WriteLine("PROBE IDCANCEL " + Evidence);
@@ -202,14 +230,17 @@ jobs:
           $payload = if (Test-Path $exe) { (Get-FileHash $exe).Hash } else { 'absent' }
           $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
           $after = if (Test-Path $settings) { (Get-FileHash $settings).Hash } else { 'absent' }
+          Write-Result "Exit $result, $([CancelUpgrade]::Evidence). Product states 0.2.4=$stateOld, 0.3.0=$stateNew. Installed EXE $payload. Shortcut=$(Read-ShortcutChoice), link=$(Test-LinkPresent)."
           Write-Host "PROBE after-cancel oldState=$stateOld newState=$stateNew oldKey=$(Test-Path $old) newKey=$(Test-Path $new) exe=$payload shortcut=$(Read-ShortcutChoice) profile=$after"
           if ($result -ne 1602 -or ![CancelUpgrade]::Cancelled) { throw 'Targeted cancellation was not confirmed' }
           if ($before -ne $after) { throw 'Settings changed' }
           if ($stateNew -eq 5 -or (Test-Path $new)) { throw 'Unexpected new installation' }
           if ($stateOld -eq 5 -and $payload -eq $oldExeHash -and (Test-Path $old)) {
               Write-Host 'PROBE automatic rollback: 0.2.4 available'
+              Write-Result '0.2.4 is available after cancellation.'
           } elseif ($stateOld -ne 5 -and !(Test-Path $old) -and $payload -eq 'absent') {
               Write-Host 'PROBE automatic rollback: neither product is installed'
+              Write-Result 'Neither version is installed after cancellation. Manual recovery is required.'
           } else { throw 'Partial installation requires review' }
       - name: Retry with the updater or recover from the published MSI
         shell: powershell
@@ -247,6 +278,12 @@ jobs:
               }
               return 'absent'
           }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
           $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\before.sha256")
           Assert-FileHash $settings $before
           if (!(Test-Path $exe) -and $env:PHASE -eq 'restore') {
@@ -254,6 +291,7 @@ jobs:
               Assert-FileHash $exe $oldExeHash
               Assert-FileHash $settings $before
               Write-Host 'PROBE manual recovery to the signed 0.2.4 succeeded'
+              Write-Result 'Manually restored 0.2.4 from the published MSI without the shortcut.'
           }
           if (Test-Path $exe) {
               Assert-FileHash $exe $oldExeHash
@@ -273,9 +311,11 @@ jobs:
               $arguments = [object[]]@($path,$null)
               if (!$u.GetMethod('Install',$flags).Invoke($null,$arguments)) { throw "Retry install: $($arguments[1])" }
               Write-Host 'PROBE used 0.2.4 Check, Download and Install for the retry'
+              Write-Result 'Retried through Check, Download and Install in 0.2.4.'
           } else {
               $options = if ($env:PHASE -eq 'files') { 'INSTALLSHORTCUT=0' } else { '' }
               Install-TestMsi $msi $options
+              Write-Result "Manually ran the verified 0.3.0 MSI. Options [$options]."
               Write-Host "PROBE manual install of the verified signed 0.3.0 with options=[$options]"
           }
       - name: Verify the resulting installation and profile
@@ -314,6 +354,12 @@ jobs:
               }
               return 'absent'
           }
+          function Test-LinkPresent {
+              return (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'MagicKeys.lnk'))
+          }
+          function Write-Result([string]$Line) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- $Line" -Encoding UTF8
+          }
           $deadline = (Get-Date).AddSeconds(90)
           do {
               Start-Sleep -Seconds 2
@@ -330,4 +376,5 @@ jobs:
           $read = $type::Load()
           if ($read.UpdateChannel -ne 'dev' -or $read.MediaFirst -or $read.FKeys[0] -ne 'key.delete') { throw 'Cannot load F1 mapping and Dev profile' }
           Assert-FileHash $settings $before
-          Write-Host "PROBE PASS phase=$env:PHASE 0.3.0 DEV 003A108b exact EXE, F1, Dev and settings retained; shortcut=$(Read-ShortcutChoice) profile=$before"
+          Write-Host "PROBE PASS phase=$env:PHASE 0.3.0 DEV 003A108b exact EXE, F1, Dev and settings retained; shortcut=$(Read-ShortcutChoice) link=$(Test-LinkPresent) profile=$before"
+          Write-Result "Verified signed 0.3.0, DEV 003A108b, correct F1 mapping and Dev subscription. Profile unchanged ($before). Shortcut=$(Read-ShortcutChoice), link=$(Test-LinkPresent)."

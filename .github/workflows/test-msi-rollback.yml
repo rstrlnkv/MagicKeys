@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         base: ['0.3.0']
-        test: ['cancel-gap', 'exit-files']
+        test: ['cancel-gap', 'exit-files', 'cancel-restore']
     env:
       BASE: ${{ matrix.base }}
       TEST: ${{ matrix.test }}
@@ -115,15 +115,38 @@ jobs:
           if ((Get-AuthenticodeSignature -FilePath $msi).Status -ne 'NotSigned') { throw 'Expected an unsigned test MSI' }
           $build = Join-Path $env:GITHUB_WORKSPACE 'MagicKeys.exe'
           if ((Get-AuthenticodeSignature -FilePath $build).Status -ne 'NotSigned') { throw 'Expected an unsigned test application' }
-          function Read-Candidate {
-              $wi = New-Object -ComObject WindowsInstaller.Installer
-              $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @($msi,0))
-              function Read-Column($sql) {
-                  $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($sql))
-                  $null = $v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, @())
-                  $row = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, @())
-                  $row.GetType().InvokeMember('StringData', 'GetProperty', $null, $row, @(1))
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class MsiReader {
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiOpenDatabase(string path, IntPtr mode, out uint db);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiDatabaseOpenView(uint db, string sql, out uint view);
+              [DllImport("msi.dll")] static extern uint MsiViewExecute(uint view, uint arguments);
+              [DllImport("msi.dll")] static extern uint MsiViewFetch(uint view, out uint row);
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] static extern uint MsiRecordGetString(uint record, uint field, StringBuilder value, ref uint length);
+              [DllImport("msi.dll")] static extern uint MsiCloseHandle(uint handle);
+              private static void Check(uint rc) { if (rc != 0) throw new Exception("Reading MSI failed with " + rc); }
+              public static string Scalar(string path, string sql) {
+                  uint db = 0, view = 0, row = 0, size = 256;
+                  try {
+                      Check(MsiOpenDatabase(path, IntPtr.Zero, out db));
+                      Check(MsiDatabaseOpenView(db, sql, out view));
+                      Check(MsiViewExecute(view, 0));
+                      Check(MsiViewFetch(view, out row));
+                      var cell = new StringBuilder((int)size);
+                      Check(MsiRecordGetString(row, 1, cell, ref size));
+                      return cell.ToString();
+                  } finally {
+                      if (row != 0) MsiCloseHandle(row);
+                      if (view != 0) MsiCloseHandle(view);
+                      if (db != 0) MsiCloseHandle(db);
+                  }
               }
+          }
+          '@
+          function Read-Candidate {
+              function Read-Column($sql) { [MsiReader]::Scalar($msi, $sql) }
               $table = @{}
               foreach ($name in @('ProductCode','UpgradeCode','ProductVersion')) {
                   $table[$name] = Read-Column ('SELECT `Value` FROM `Property` WHERE `Property` = ''{0}''' -f $name)

@@ -29,7 +29,9 @@ jobs:
         shell: powershell
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
-              $env:MAGICKEYS_BUILD_METADATA -or $env:MAGICKEYS_SIGN_THUMBPRINT -or (Test-Path installer\sign.thumbprint)) { throw 'Expected an unsigned hosted build' }
+              $env:MAGICKEYS_BUILD_METADATA -or $env:MAGICKEYS_SIGN_THUMBPRINT ) { throw 'Expected an unsigned hosted build' }
+          $pin = (Get-Content -Raw -LiteralPath 'installer\sign.thumbprint').Trim()
+          if ($pin -notmatch '^[A-Fa-f0-9]{40}$' -or (Test-Path "Cert:\CurrentUser\My\$pin") -or (Test-Path "Cert:\LocalMachine\My\$pin")) { throw 'Expected a clean runner without the signing certificate' }
           if ((git rev-parse HEAD) -ne '0b92e98b86bef26919875e144a1e2188b0091b41' -or (git rev-parse 'HEAD^{tree}') -ne '34f16aa74ad05ce3bb37fc0dc0d83d4736dd90e4' -or (git status --porcelain)) { throw 'Unexpected source tree' }
           git show --no-patch --format='%H %T'
       - name: Build test executable

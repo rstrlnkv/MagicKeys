@@ -212,7 +212,7 @@ function Sync-Transaction {
     if ($drive -notmatch '^[A-Za-z]:\\$') { throw 'Local transaction volume required' }
     Write-VolumeCache -DriveLetter $drive[0] -ErrorAction Stop
 }
-function Invoke-Bridge([ValidateSet('x','i','fvamus')][string]$Mode) {
+function Invoke-Bridge([ValidateSet('x','i')][string]$Mode) {
     Assert-Settings
     Assert-Package $cache $plan.msi $plan.legacy
     $argsMsi = '/{0} "{1}" /qn /norestart SHORTCUTCHOSEN=1 INSTALLSHORTCUT={2}' -f $Mode,$cache,[int]$shortcut
@@ -259,13 +259,17 @@ function Resolve-Transaction([string]$Phase) {
     Sync-Transaction
     $current = Get-Owner -InspectRepair
     if (Test-Path $app) { throw 'Directory changed before recovery' }
-    if ($owner -eq 'none' -and $current -eq 'none') {
-        Invoke-Bridge i
-    } elseif ($owner -in 'mixed','registered-only' -and $current -eq 'registered-only') {
+    if ($owner -in 'mixed','registered-only' -and $current -eq 'registered-only') {
+        # The cached MSI is already verified and locked. Repeat its normal
+        # detach/install sequence rather than relying on a damaged source list.
         if (Test-Path $partial) { Assert-Partial $partial } else { Assert-Partial $prepared }
         Write-Host 'TRACE repairing registered bridge'
-        Invoke-Bridge fvamus
-    } else { throw 'Owner changed before recovery' }
+        Invoke-Bridge x
+        [MigrationOwner]::FlushRegistration()
+        Sync-Transaction
+    } elseif ($owner -ne 'none' -or $current -ne 'none') { throw 'Owner changed before recovery' }
+    if ((Get-Owner) -ne 'none' -or (Test-Path $app) -or (Get-Shortcut)) { throw 'MSI not detached for recovery' }
+    Invoke-Bridge i
     Assert-Installed bridge
     Save-State 'restored'
 }

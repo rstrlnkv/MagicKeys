@@ -7,17 +7,20 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestHash,
     [Parameter(Mandatory)][ValidateSet('Start','Resume','Supervise')][string]$Action,
     [string]$Bundle,
-    [switch]$Consent
+    [switch]$Consent,
+    [switch]$Automatic
 )
 $ErrorActionPreference = 'Stop'
 if ($Attempt -cnotmatch '\A[0-9a-f]{32}\z' -or $ManifestHash -notmatch '\A[0-9a-f]{64}\z') {
     throw 'Invalid recovery identity'
 }
+$ManifestHash = $ManifestHash.ToUpperInvariant()
 Set-StrictMode -Version Latest
-if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-    $env:RUNNER_OS -cne 'Windows' -or ![Environment]::Is64BitProcess -or
+$hosted = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows'
+if ((!$hosted -and !$Automatic) -or ($Automatic -and $Action -ne 'Resume') -or
+    ![Environment]::Is64BitProcess -or
     !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Disposable hosted Windows administrator required' }
+        [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Hosted migration or authorized sign-in recovery required' }
 if ($Action -ne 'Resume' -and (!$Consent -or !$Bundle)) { throw 'Explicit consent and verified bundle required' }
 
 $root = [Environment]::GetFolderPath('ProgramFiles')
@@ -37,6 +40,26 @@ $family = if ($Product -eq 'MagicKeys') { '{A32F9840-B221-44E1-85E5-02D76E790FA2
 $key = "Software\$Product"
 $arp = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product.Inno_is1"
 $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+$autoImage = Join-Path $txn 'Recover.exe'
+$autoScript = Join-Path $txn 'Migration.ps1'
+$pending = Join-Path $txn 'auto.pending'
+$once = 'Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$value = "$Product.Migration.$Attempt"
+$command = '"{0}" --recover-migration {1} {2}' -f $autoImage,$Attempt,$ManifestHash
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$binding = "$identity|$Attempt|$ManifestHash"
+if ($Automatic) {
+    # Only the protected updater copy can resume outside the original job.
+    if ($PSCommandPath -ine $autoScript) { throw 'Unexpected recovery location' }
+    foreach ($item in $homeDir,$txn,$autoImage,$autoScript,$pending) {
+        if ((Get-Item -Force -LiteralPath $item).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked recovery path' }
+    }
+    $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+    if ((Get-Process -Id $parentId).Path -ine $autoImage -or [IO.File]::ReadAllText($pending) -cne $binding) {
+        throw 'Unexpected recovery process or account'
+    }
+}
+
 # Never replay Start. A new process reconciles actual installation state.
 if ($Action -eq 'Supervise') {
     if (Test-Path $txn) { throw 'Attempt already exists' }
@@ -163,6 +186,41 @@ function Get-Shortcut {
     if ((New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -ne $exe) { throw 'Unrelated shortcut' }
     return $true
 }
+function Arm-Updater {
+    Assert-Package $exe $plan.oldExe $plan.legacy
+    [IO.File]::Copy($exe,$autoImage,$false)
+    [IO.File]::Copy($PSCommandPath,$autoScript,$false)
+    Assert-Plain $autoImage
+    Assert-Plain $autoScript
+    $locked = [IO.File]::OpenRead($autoImage)
+    try {
+        Assert-Package $autoImage $plan.oldExe $plan.legacy
+        $proc = Start-Process -FilePath $autoImage -ArgumentList "--arm-migration $Attempt $ManifestHash" -Wait -PassThru
+        if ($proc.ExitCode -ne 0) { throw "Updater registration failed $($proc.ExitCode)" }
+    } finally { $locked.Dispose() }
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once)
+    try {
+        if (!$k -or $k.GetValue($value) -cne $command -or [IO.File]::ReadAllText($pending) -cne $binding) {
+            throw 'Missing one-shot updater entry'
+        }
+    } finally { if ($k) { $k.Dispose() } }
+    Write-Host 'TRACE updater armed for sign-in'
+}
+function Disarm-Updater {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true)
+    if ($k) {
+        try {
+            if ($k.GetValue($value) -ceq $command) {
+                $k.DeleteValue($value,$false)
+                $k.Flush()
+            }
+        } finally { $k.Dispose() }
+    }
+    if (Test-Path -LiteralPath $pending) {
+        Assert-Plain $pending
+        if ([IO.File]::ReadAllText($pending) -ceq $binding) { [IO.File]::Delete($pending) }
+    }
+}
 function Save-State([string]$Phase) {
     $record = @{attempt=$Attempt; manifest=$ManifestHash; phase=$Phase; shortcut=$shortcut; settings=$profileHash; bridgeTree=$bridgeTree}
     $temp = Join-Path $txn ([guid]::NewGuid().ToString('N'))
@@ -174,6 +232,7 @@ function Save-State([string]$Phase) {
     } finally { $stream.Dispose() }
     if (Test-Path $journal) { [IO.File]::Replace($temp,$journal,"$temp.previous") }
     else { [IO.File]::Move($temp,$journal) }
+    if ($Phase -in 'complete','restored') { Disarm-Updater }
     Write-Host "TRACE migration $Product $Phase"
 }
 function Assert-Settings {
@@ -348,6 +407,7 @@ try {
     if ((Get-Digest $manifest) -ne $ManifestHash) { throw 'Manifest digest mismatch' }
     $plan = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
     Assert-Manifest
+    if ($Automatic) { Assert-Package $autoImage $plan.oldExe $plan.legacy }
     Assert-Package $cache $plan.msi $plan.legacy
     Assert-Database
     if ($Action -eq 'Resume') {
@@ -361,6 +421,7 @@ try {
         if ($bridgeTree -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid bridge inventory' }
         if ($saved.phase -in 'complete','restored') {
             if ($saved.phase -eq 'complete') { Assert-Installed inno } else { Assert-Installed bridge }
+            Disarm-Updater
             Write-Host "TRACE already $($saved.phase)"
             return
         }
@@ -389,6 +450,7 @@ try {
     } finally { $stream.Dispose() }
     Save-State 'detaching'
     try {
+        Arm-Updater
         Sync-Transaction
         Assert-Installed bridge
         Invoke-Bridge x

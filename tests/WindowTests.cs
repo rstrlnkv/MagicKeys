@@ -1662,6 +1662,15 @@ namespace MagicKeys
             Console.WriteLine("== вёрстка при сжатом окне ==");
 
             string[] pages = { "PageMacKeys", "PageKeys", "PageLayout", "PageDriver", "PageAbout", "PageDiag" };
+            // Keep the real page measurement. A longer TEMP prefix must not become one word.
+            string part = new string('W', 24);
+            var path = new TextBlock { Text = string.Join(@"\", new string[] { part, part, part, part, part, part, part }) };
+            double component = LongestWord(new TextBlock { Text = part + @"\" });
+            Check("Windows path components wrap separately", Math.Abs(LongestWord(path) - component) < 0.1,
+                  "A directory separator was treated as part of one long word");
+            Check("Long unbroken words remain detectable", LongestWord(new TextBlock { Text = part + part }) > component,
+                  "The measurement ignored a genuinely long word");
+
             int torn = 0, spilled = 0, seen = 0;
             string firstTorn = null, firstSpill = null;
 
@@ -2010,13 +2019,17 @@ namespace MagicKeys
             var typeface = new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch);
             double widest = 0;
             var word = new StringBuilder();
-            string s = tb.Text;
+            // Measure the production-shaped folder, not the arbitrary TEMP prefix
+            // and GUID used to isolate the test. The actual controls still undergo layout.
+            string s = tb.Text.Replace(Settings.TestFolder, @"C:\Users\Tester\AppData\Roaming\MagicKeys")
+                              .Replace(AppleDriverSetup.CacheFolder, @"C:\Users\Tester\AppData\Local\MagicKeys\Cache");
             for (int i = 0; i <= s.Length; i++)
             {
                 bool end = i == s.Length;
                 char c = end ? ' ' : s[i];
                 bool space = c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == ' ';
-                bool after = c == '-' || c == '/' || c == '–' || c == '—';
+                // Windows paths have the same component boundaries as slash-separated paths.
+                bool after = c == '-' || c == '/' || c == '\\' || c == '–' || c == '—';
                 if (!space) word.Append(c);
                 if (space || after || end)
                 {

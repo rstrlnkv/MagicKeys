@@ -257,8 +257,81 @@ namespace WindowsDelivery
             finally { File.Delete(file); }
         }
 
-        public static void Main()
+        private static int Handoff(string[] args)
         {
+            const string product = "DeliveryTest";
+            if (args[0] == MsiHandoff.Switch)
+                return MsiHandoff.Run(product, args[1], path => File.ReadAllText(path) != "invalid", delegate(string path)
+                {
+                    if (File.ReadAllText(path) == "launch-error") throw new IOException("Test launch failure");
+                    bool locked = false;
+                    try { using (File.OpenWrite(path)) { } } catch (IOException) { locked = true; }
+                    File.WriteAllText(path + ".tmp", locked ? "locked" : "unlocked");
+                    File.Move(path + ".tmp", path + ".result");
+                    return 0;
+                });
+            if (args[0] == "launch-error")
+                Environment.SetEnvironmentVariable("DELIVERY_TEST_RESTART", args[1] + ".result");
+            using (var handle = File.OpenRead(args[1]))
+            {
+                if (args[0] == "reject")
+                {
+                    try { MsiHandoff.Prepare(product, handle, () => true); }
+                    catch (IOException) { return 0; }
+                    return 7;
+                }
+                bool started = MsiHandoff.Prepare(product, handle, () => args[0] != "cancel");
+                if (started != (args[0] != "cancel")) return 5;
+                if (args[0] == "fail") return 9;
+                if (args[0] == "fast") return 0;
+                System.Threading.Thread.Sleep(400);
+                if (File.Exists(args[1] + ".result")) return 6;
+            }
+            return 0;
+        }
+
+        private static void ExitOrder()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "DeliveryTest-update");
+            Directory.CreateDirectory(root);
+            foreach (string mode in new[] { "reject", "cancel", "fail", "fast", "approve", "launch-error" })
+            {
+                string file = Path.Combine(root, "stage-" + Guid.NewGuid().ToString("N") + ".msi");
+                File.WriteAllText(file, mode == "reject" ? "invalid" : mode);
+                try
+                {
+                    var start = new System.Diagnostics.ProcessStartInfo(
+                        System.Reflection.Assembly.GetEntryAssembly().Location, mode + " \"" + file + "\"");
+                    start.UseShellExecute = false;
+                    using (var parent = System.Diagnostics.Process.Start(start))
+                        Expect(parent.WaitForExit(40000) && parent.ExitCode == (mode == "fail" ? 9 : 0), "Handoff parent " + mode);
+                    if (mode == "approve" || mode == "fast" || mode == "launch-error")
+                    {
+                        for (int i = 0; i < 100 && !File.Exists(file + ".result"); i++) System.Threading.Thread.Sleep(100);
+                        Expect(File.ReadAllText(file + ".result") == (mode == "launch-error" ? "reopened" : "locked"), "Handoff result " + mode);
+                    }
+                    else
+                    {
+                        System.Threading.Thread.Sleep(500);
+                        Expect(!File.Exists(file + ".result"), "Refused handoff " + mode);
+                    }
+                }
+                finally { File.Delete(file); File.Delete(file + ".result"); }
+            }
+        }
+
+        public static void Main(string[] args)
+        {
+            string restart = Environment.GetEnvironmentVariable("DELIVERY_TEST_RESTART");
+            if (args.Length == 0 && !String.IsNullOrEmpty(restart))
+            {
+                File.WriteAllText(restart + ".tmp", "reopened");
+                File.Move(restart + ".tmp", restart);
+                return;
+            }
+            if (args.Length != 0) { Environment.ExitCode = Handoff(args); return; }
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) ExitOrder();
+
             Schedule();
             Transfers();
             LateCancellation();

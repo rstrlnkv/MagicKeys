@@ -3368,8 +3368,18 @@ namespace MagicKeys
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     string error;
-                    Updater.Install(path, release, channel, out error);
-                    Dispatcher.BeginInvoke(new Action(delegate { updates.Installed(error); }));
+                    bool started = Updater.Install(path, release, channel, delegate
+                    {
+                        return Dispatcher.Invoke(new Func<bool>(delegate
+                        {
+                            return IsVisible && !Dispatcher.HasShutdownStarted && _s.UpdateChannel == channel;
+                        }));
+                    }, out error);
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        if (started) { ((App)Application.Current).Quit(); return; }
+                        updates.Installed(error ?? "Установка отменена");
+                    }));
                 });
             });
         }

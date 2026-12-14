@@ -15,9 +15,9 @@
   "Updater/Windows": {
     "sha256": {
       "src/ReleasePolicy.cs": "f23d5892bb91b3586b73a98bf46034d33477df7ae077955d4019d5686338780f",
-      "src/UpdateSession.cs": "1a96884b7a11e6484392d363a4381cc6900ffb2d3f651c2e26aa7f63bda40761",
-      "tests/DeliveryTests.cs": "d3ba8476a50c5c18c87f3fae03ed98326dc636364f767fd2f840747fad993fba"
+      "src/UpdateSession.cs": "f7a5954fc3d141e2b2f5c9176507be9eb3208f67b80775657c225332ad55e0a6",
+      "tests/DeliveryTests.cs": "6c53e9cbdc5c9b5ef95576cc7f6260e8a34ab176e81bd3bbb2546db1fe55f24c"
     },
-    "version": "0.3.0"
+    "version": "0.4.0"
   }
 }

@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -37,6 +38,32 @@ class Candidate(unittest.TestCase):
             f.write_bytes(path.encode())
             hashes[path] = hashlib.sha256(f.read_bytes()).hexdigest()
         return plan, hashes
+
+    def test_rendered_setup(self):
+        plan, hashes = self.fixture('MagicKeys', 'RC')
+        out = self.root / 'out'
+        c.stage('MagicKeys', plan, self.payload, hashes, out)
+        stem = c.render('MagicKeys', plan, out)
+        self.assertEqual(stem, 'MagicKeys-0.5.0-005A117-candidate')
+        script = (out / 'Setup.iss').read_text(encoding='utf-8-sig')
+        self.assertIn('#define Number "117"', script)
+        self.assertIn('#define Family "' + c.FAMILY['MagicKeys'] + '"', script)
+
+    @unittest.skipUnless(os.environ.get('INNO_FIXTURE_COMPILER'), 'requires an isolated Inno compiler')
+    def test_compile_both_channels_without_installing(self):
+        compiler = Path(os.environ['INNO_FIXTURE_COMPILER'])
+        self.assertTrue(compiler.is_absolute() and compiler.name.lower() == 'iscc.exe')
+        for product in c.FAMILY:
+            for stage in ('DEV', 'RC'):
+                with self.subTest(product=product, stage=stage):
+                    self.payload = self.root / (product + stage)
+                    self.payload.mkdir()
+                    plan, hashes = self.fixture(product, stage)
+                    out = self.root / (product + stage + '-out')
+                    c.stage(product, plan, self.payload, hashes, out)
+                    stem = c.render(product, plan, out)
+                    subprocess.run([compiler, '/Q', 'Setup.iss'], cwd=out, check=True, timeout=90)
+                    self.assertGreater((out / (stem + '.exe')).stat().st_size, 0)
 
     def test_reserved_identity(self):
         plan, _ = self.fixture('MagicKeys', 'DEV')

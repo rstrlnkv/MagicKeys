@@ -8,7 +8,7 @@ MagicKeys brings Apple keyboard shortcuts, media keys, Fn navigation and layouts
 
 Download the x64 MSI from [GitHub Releases](https://github.com/rstrlnkv/MagicKeys/releases). Installation needs administrator rights. Start MagicKeys from the Start menu; it stays in the notification area when you close the window. Quit from the tray menu.
 
-**About → Check now** checks for updates. Stable considers finished releases only; Dev also considers prereleases. The updater accepts only installers signed with the project's certificate. Installing Apple's keyboard driver is optional and requires separate administrator approval.
+**About → Check now** checks for updates. Background checks are off by default. You can enable notifications and separately allow automatic downloads when Windows reports an unmetered connection. Installation requires a separate click. Stable considers finished releases only; Dev also considers prereleases. The updater accepts only installers signed with the project's certificate. Installing Apple's keyboard driver is optional and requires separate administrator approval.
 
 See the [full user guide (Russian)](MANUAL.ru.md) for available controls and system changes.
 

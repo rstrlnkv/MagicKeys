@@ -52,6 +52,12 @@ namespace MagicKeys
             _s = settings;
             _engine = engine;
             _apply = apply;
+            if (App.Updates != null)
+            {
+                App.Updates.Changed += SyncUpdates;
+                Closed += delegate { App.Updates.Changed -= SyncUpdates; };
+                SyncUpdates();
+            }
 
             Title = "MagicKeys";
             Width = 940;
@@ -3193,47 +3199,10 @@ namespace MagicKeys
             stack.Children.Add(line);
             stack.Children.Add(bottom);
             stack.Children.Add(_updHint);
+            UpdateOptions(stack);
 
             ShowChannel();
-            // Перестройка страницы не должна отменять начатое: она случается сама
-            // по себе — пришла клавиатура, обновился заряд, сменилась тема. Раньше
-            // «Проверяю…» превращалось обратно в «Проверено N минут назад», кнопка
-            // оживала, и можно было запустить вторую проверку поверх первой.
-            if (_updBusy)
-            {
-                _updStatus.Text = _updBusyText;
-                _updStatus.SetResourceReference(TextBlock.ForegroundProperty, "TextSec");
-                _updAction.Content = _updFound != null ? "Обновить" : "Проверить";
-                _updAction.IsEnabled = false;
-            }
-            else if (!String.IsNullOrEmpty(_updSaid))
-            {
-                // Сказанное в прошлый раз — отказ или «установщик запущен» — важнее
-                // найденного выпуска и потому спрашивается раньше. Иначе первая же
-                // самопроизвольная пересборка меняла «установщик подписан чужим ключом»
-                // на приглашение обновиться: предупреждение о подделке жило до первого
-                // нажатия незнакомой клавиши.
-                _updStatus.Text = _updSaid;
-                _updStatus.SetResourceReference(TextBlock.ForegroundProperty, "TextSec");
-                // Кнопку не гасим: «Установщик запущен» — не вечное состояние. Запрос
-                // прав администратора можно отклонить, установщик закрыть, — и человек
-                // оставался с мёртвой кнопкой до перезапуска программы, а сбросить
-                // признак было нечем. Проверить заново он вправе всегда.
-                bool launched = _updSaid == "Установщик запущен";
-                _updAction.Content = _updFound != null && !launched ? "Повторить" : "Проверить";
-                _updAction.IsEnabled = true;
-            }
-            else if (_updFound != null)
-            {
-                // Найденный выпуск переживает перестройку: она случается сама по себе —
-                // от первой же впервые нажатой клавиши, — и человек, нажавший «Проверить»
-                // и получивший «Есть новый выпуск», терял и надпись, и кнопку.
-                _updStatus.Text = "Есть новый выпуск " + _updFound.Tag;
-                _updStatus.SetResourceReference(TextBlock.ForegroundProperty, "TextSec");
-                _updAction.Content = "Обновить";
-                _updAction.IsEnabled = true;
-            }
-            else ShowIdle();
+            RenderUpdates();
 
             return new Border
             {
@@ -3258,6 +3227,71 @@ namespace MagicKeys
             if (_updDev != null) _updDev.IsEnabled = !_updBusy;
         }
 
+        private CheckBox _autoCheck, _autoDownload;
+        private Button _cancelDownload, _checkAgain;
+        private TextBlock _lastCheck;
+
+        private void UpdateOptions(StackPanel stack)
+        {
+            _autoCheck = new CheckBox { Content = "Проверять обновления автоматически",
+                IsChecked = _s.AutoCheck, Margin = new Thickness(0, 12, 0, 0) };
+            _autoDownload = new CheckBox { Content = "Скачивать автоматически в безлимитной сети",
+                IsChecked = _s.AutoDownload, Margin = new Thickness(0, 8, 0, 0) };
+            _autoCheck.SetResourceReference(Control.ForegroundProperty, "Text");
+            _autoDownload.SetResourceReference(Control.ForegroundProperty, "Text");
+            RoutedEventHandler checkChanged = delegate
+            {
+                _s.AutoCheck = _autoCheck.IsChecked == true;
+                if (!_s.AutoCheck) { _s.AutoDownload = false; _autoDownload.IsChecked = false; }
+                SaveUpdateOptions();
+            };
+            _autoCheck.Checked += checkChanged;
+            _autoCheck.Unchecked += checkChanged;
+            RoutedEventHandler downloadChanged = delegate
+            {
+                if (_s.AutoDownload == (_autoDownload.IsChecked == true)) return;
+                _s.AutoDownload = _autoDownload.IsChecked == true;
+                SaveUpdateOptions();
+            };
+            _autoDownload.Checked += downloadChanged;
+            _autoDownload.Unchecked += downloadChanged;
+            stack.Children.Add(_autoCheck);
+            stack.Children.Add(_autoDownload);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            _lastCheck = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            _lastCheck.SetResourceReference(StyleProperty, "Caption");
+            _cancelDownload = new Button { Content = "Отменить", Height = 30 };
+            _cancelDownload.SetResourceReference(StyleProperty, "Btn");
+            _cancelDownload.Click += delegate { App.Updates.Cancel(); };
+            _checkAgain = new Button { Content = "Проверить", Height = 30 };
+            _checkAgain.SetResourceReference(StyleProperty, "Btn");
+            _checkAgain.Click += delegate { App.Updates.Check(); };
+            actions.Children.Add(_lastCheck);
+            actions.Children.Add(_cancelDownload);
+            actions.Children.Add(_checkAgain);
+            stack.Children.Add(actions);
+            RefreshOptions();
+        }
+
+        private void SaveUpdateOptions()
+        {
+            Save();
+            App.ConfigureUpdates(_s);
+        }
+
+        private void RefreshOptions()
+        {
+            var updates = App.Updates;
+            bool available = updates != null && !updates.Busy;
+            _autoCheck.IsEnabled = available;
+            _autoDownload.IsEnabled = available && _s.AutoCheck;
+            _cancelDownload.Visibility = updates != null && updates.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+            _checkAgain.Visibility = available && updates.Offer != null && !updates.Waiting ? Visibility.Visible : Visibility.Collapsed;
+            _lastCheck.Text = Updater.Ago(_s.Checked);
+            _lastCheck.Visibility = updates != null && (updates.Offer != null || updates.Current ||
+                updates.Busy || updates.Error != null || updates.Launched) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         private void SetChannel(string channel)
         {
             // Пока идёт проверка, канал не меняем: ответ придёт по прежнему и ляжет
@@ -3266,11 +3300,9 @@ namespace MagicKeys
 
             if (_s.UpdateChannel == channel) return;
             _s.UpdateChannel = channel;
-            Save();
-            _updFound = null;
-            _updSaid = null;
+            _s.Checked = null;
+            SaveUpdateOptions();
             ShowChannel();
-            ShowIdle();
         }
 
         private void ShowChannel()
@@ -3294,101 +3326,50 @@ namespace MagicKeys
             _updAction.IsEnabled = true;
         }
 
+        private void SyncUpdates()
+        {
+            var updates = App.Updates;
+            _updBusy = updates.Busy;
+            _updFound = updates.Offer;
+            _updBusyText = updates.Checking ? "Проверяю…" : updates.Installing ? "Запускаю установщик…" :
+                "Скачиваю… " + updates.Progress;
+            _updSaid = updates.Error ?? (updates.Launched ? "Установщик запущен" :
+                updates.Current ? "Доступных обновлений нет" : null);
+            if (_updStatus != null) RenderUpdates();
+        }
+
+        private void RenderUpdates()
+        {
+            RefreshOptions();
+            ShowBusy();
+            var updates = App.Updates;
+            bool ready = updates != null && updates.Ready;
+            _updStatus.SetResourceReference(TextBlock.ForegroundProperty, "TextSec");
+            _updAction.Content = _updFound == null ? "Проверить" : ready ? "Установить" :
+                _updSaid != null ? "Повторить" : "Скачать сейчас";
+            if (_updBusy) _updStatus.Text = _updBusyText;
+            else if (_updSaid != null) _updStatus.Text = _updSaid;
+            else if (updates != null && updates.Waiting) _updStatus.Text = "Ожидание безлимитной сети";
+            else if (_updFound != null) _updStatus.Text = "Есть новый выпуск " + _updFound.Tag +
+                (ready ? " · Готово к установке" : "");
+            else ShowIdle();
+        }
+
         private void UpdateAct()
         {
             if (_updBusy) return;
-            if (_updFound != null) { UpdateInstall(); return; }
-            UpdateCheck();
-        }
-
-        private void UpdateCheck()
-        {
-            _updSaid = null;
-            _updBusy = true;
-            ShowBusy();
-            _updBusyText = "Проверяю…";
-            _updStatus.Text = _updBusyText;
-
-            string channel = _s.UpdateChannel;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string error;
-                Updater.Release found = Updater.Check(channel, out error);
-                ToWindow(delegate
-                {
-                    // Отметку о проверке ставим здесь, на потоке окна: настройки правит
-                    // только он, и Save() отсюда ни с чем не столкнётся.
-                    if (Updater.Checked) { _s.Checked = DateTime.UtcNow; Save(); }
-                    // Признак занятости снимаем ДО выхода: уйдя со страницы во время
-                    // проверки, человек возвращался к вечному «Проверяю…» и мёртвой
-                    // кнопке — снять флаг было больше нечем.
-                    // Всё, что должно пережить уход со страницы, ставим ДО выхода:
-                    // ради этого поля и заведены, а стояв ниже, они не писались ровно
-                    // в том случае, для которого нужны.
-                    _updBusy = false;
-                    _updFound = found;
-                    if (found == null && error != null) _updSaid = error;
-
-                    if (_updStatus == null) return;
-                    ShowBusy();
-                    if (found != null)
-                    {
-                        _updStatus.Text = "Есть новый выпуск " + found.Tag;
-                        _updAction.Content = "Обновить";
-                    }
-                    else if (error != null) _updStatus.Text = error;
-                    else
-                    {
-                        _updStatus.Text = "Доступных обновлений нет";
-                        _updAction.Content = "Проверить";
-                    }
-                });
-            });
-        }
-
-        private void UpdateInstall()
-        {
+            var updates = App.Updates;
             Updater.Release release = _updFound;
-            if (release == null) return;
-
-            _updSaid = null;
-            _updBusy = true;
-            ShowBusy();
-            _updBusyText = "Скачиваю…";
-            _updStatus.Text = _updBusyText;
-
-            ThreadPool.QueueUserWorkItem(delegate
+            if (release == null) { updates.Check(); return; }
+            if (!updates.Ready) { updates.Start(); return; }
+            string channel = _s.UpdateChannel;
+            updates.Take(release, "Выпуск изменился. Проверьте обновления ещё раз.", delegate(string path)
             {
-                string error;
-                string path = Updater.Download(release, out error);
-                if (path != null) Updater.Install(path, release, _s.UpdateChannel, out error);
-
-                ToWindow(delegate
+                ThreadPool.QueueUserWorkItem(delegate
                 {
-                    // Раньше выхода: ушёл со страницы во время «Скачиваю…» — и признак
-                    // оставался включённым навсегда, а кнопка мёртвой до перезапуска.
-                    // И всё остальное тоже раньше: предупреждение «установщик подписан
-                    // чужим ключом» приходит именно сюда, а стояв ниже выхода, оно
-                    // пропадало бесследно у всякого, кто ушёл со страницы, — и человеку
-                    // снова предлагали обновиться на тот же поддельный пакет.
-                    _updBusy = false;
-                    if (path == null || error != null) _updSaid = error;
-                    else
-                    {
-                        // Выпуск забываем: установщик уже запущен, и вторая загрузка того же
-                        // пакета стёрла бы файл, который в этот миг читает msiexec.
-                        _updFound = null;
-                        _updSaid = "Установщик запущен";
-                    }
-
-                    if (_updStatus == null) return;
-                    _updStatus.Text = _updSaid;
-                    ShowBusy();
-                    // Тот же ответ, что и на пересборке: «Установщик запущен» — не вечное
-                    // состояние. Запрос прав можно отклонить, установщик закрыть, —
-                    // и человек оставался с мёртвой кнопкой «Обновить» до перезапуска.
-                    bool launched = _updSaid == "Установщик запущен";
-                    _updAction.Content = _updFound != null && !launched ? "Повторить" : "Проверить";
+                    string error;
+                    Updater.Install(path, release, channel, out error);
+                    Dispatcher.BeginInvoke(new Action(delegate { updates.Installed(error); }));
                 });
             });
         }

@@ -48,6 +48,11 @@ namespace MagicKeys
             app.Resources.MergedDictionaries.Add(Theme.Initial());
 
             _s = new Settings();
+            App.Updates = new WindowsDelivery.UpdateSession<Updater.Release>(
+                delegate(string channel, out string error) { error = null; return null; },
+                delegate(Updater.Release release, WindowsDelivery.Transfer transfer, out string error) { throw new Exception("No download expected"); }, file => { }, release => release.Tag,
+                run => run(), () => 0, null, run => run());
+            App.ConfigureUpdates(_s);
             _eng = new Engine();
             _s.DeveloperMode = true;   // иначе половина страниц не собирается
             _win = new MainWindow(_s, _eng, delegate { _applied++; _eng.Apply(_s); });
@@ -1571,8 +1576,8 @@ namespace MagicKeys
             Check("найденный выпуск переживает пересборку",
                   box != null && box.Text == "Есть новый выпуск v9.9.9",
                   "показано «" + (box == null ? "ничего" : box.Text) + "»");
-            Check("над найденным выпуском кнопка предлагает обновить",
-                  btn != null && "" + btn.Content == "Обновить" && btn.IsEnabled,
+            Check("над найденным выпуском кнопка предлагает скачать",
+                  btn != null && "" + btn.Content == "Скачать сейчас" && btn.IsEnabled,
                   "" + (btn == null ? "нет кнопки" : "" + btn.Content));
 
             found.SetValue(_win, null);

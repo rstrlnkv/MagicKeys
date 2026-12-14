@@ -70,6 +70,8 @@ namespace MagicKeys
 
         /// <summary>Какие выпуски предлагать: только готовые или ранние тоже.</summary>
         public string UpdateChannel = ChannelStable;
+        public bool AutoCheck;
+        public bool AutoDownload;
 
         /// <summary>Когда в последний раз спрашивали GitHub. Пусто — ни разу.</summary>
         public string UpdateChecked = "";

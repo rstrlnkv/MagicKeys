@@ -249,6 +249,8 @@ namespace MagicKeys
         {
             Console.OutputEncoding = Encoding.UTF8;
             BuildIdentity();
+            var defaults = new Settings();
+            Check("Background checks and downloads require opt-in", !defaults.AutoCheck && !defaults.AutoDownload, "unexpected access");
             UpdaterReleaseSelection();
             UpdateOffers();
             if (args.Length == 1 && args[0] == "--updater-only")

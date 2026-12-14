@@ -7,6 +7,10 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- MagicKeys can now download updates automatically on unmetered connections. You choose when to install them.
+
 ### Changed
 
 - About shows the build ID and a DEV or BETA badge for early builds. Changing the update channel leaves the installed build label unchanged.

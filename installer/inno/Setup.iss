@@ -131,6 +131,21 @@ begin
 #if (Product == "DIIISPL") && (Channel != "DEV")
     if FileExists(SelectedDir + '\DIIISPL.ExplorerTAP.dll') then Exit;
 #endif
+#ifdef MigrationLab
+    if not RegKeyExists(Root, StateKey) then
+    begin
+      if not IsAdminInstallMode then Exit;
+      if Length(ExpandConstant('{param:MIGRATIONID|}')) <> 32 then Exit;
+      // Bind only a newly created directory to the disposable transaction.
+      if not CreateDir(SelectedDir) then Exit;
+      if not SaveStringToFile(AddBackslash(SelectedDir) + '.migration-id',
+          ExpandConstant('{param:MIGRATIONID|}'), False) then
+      begin
+        RemoveDir(SelectedDir);
+        Exit;
+      end;
+    end;
+#endif
     Result := '';
   except
     Result := CustomMessage('Blocked');

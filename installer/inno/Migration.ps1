@@ -1,0 +1,319 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Disposable lab only. The caller authenticates the manifest independently.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('MagicKeys','DIIISPL')][string]$Product,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{32}$')][string]$Attempt,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestHash,
+    [Parameter(Mandatory)][ValidateSet('Start','Resume')][string]$Action,
+    [string]$Bundle,
+    [switch]$Consent
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $env:RUNNER_OS -cne 'Windows' -or ![Environment]::Is64BitProcess -or
+    !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Disposable hosted Windows administrator required' }
+if ($Action -eq 'Start' -and (!$Consent -or !$Bundle)) { throw 'Explicit consent and verified bundle required' }
+
+$root = [Environment]::GetFolderPath('ProgramFiles')
+$app = Join-Path $root $Product
+$exe = Join-Path $app "$Product.exe"
+$homeDir = Join-Path $root "$Product.Migration"
+$txn = Join-Path $homeDir $Attempt
+$cache = Join-Path $txn 'bridge.msi'
+$setup = Join-Path $txn 'setup.exe'
+$marker = Join-Path $app '.migration-id'
+$journal = Join-Path $txn 'state.json'
+$partial = Join-Path $txn 'partial'
+$settings = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $Product
+$link = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) "$Product.lnk"
+$family = if ($Product -eq 'MagicKeys') { '{A32F9840-B221-44E1-85E5-02D76E790FA2}' } else { '{0E2BE8B0-FF5F-4590-9D0A-F7D9E6C6BDC1}' }
+$key = "Software\$Product"
+$arp = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product.Inno_is1"
+$msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+$installer = New-Object -ComObject WindowsInstaller.Installer
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class MigrationOwner {
+    [DllImport("msi.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern uint MsiEnumRelatedProductsW(string family, uint reserved, uint index, StringBuilder product);
+    public static string Find(string family) {
+        string product = null;
+        for (int i = 0; i < 2; i++) {
+            var codeBuffer = new StringBuilder(39);
+            var code = MsiEnumRelatedProductsW(family, 0, (uint)i, codeBuffer);
+            if (code == 259) return product;
+            if (code == 0) product = codeBuffer.ToString();
+            if (code != 0) throw new InvalidOperationException("MSI enumeration failed: " + code);
+        }
+        throw new InvalidOperationException("Duplicate MSI registrations");
+    }
+}
+'@
+
+function Assert-Plain([string]$Path) {
+    if ((Get-Item -Force -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked path blocked' }
+}
+function Get-Digest([string]$Path) {
+    Assert-Plain $Path
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+function Get-Inventory([string]$Path, [string]$Prefix = '') {
+    Assert-Plain $Path
+    foreach ($entry in @(Get-ChildItem -Force -LiteralPath $Path | Sort-Object Name)) {
+        Assert-Plain $entry.FullName
+        $name = $Prefix + $entry.Name
+        if ($entry.PSIsContainer) {
+            "$name/"
+            Get-Inventory $entry.FullName "$name/"
+        } else { "$name|$(Get-Digest $entry.FullName)" }
+    }
+}
+function Get-SettingsHash {
+    $items = @(Get-Inventory $settings)
+    if (!$items.Count) { throw 'Missing profile' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($items -join [char]10)))).Replace('-','') }
+    finally { $sha.Dispose() }
+}
+function Assert-Package($Path,$Hash,$Pin) {
+    if ((Get-Digest $Path) -ne $Hash) { throw 'Recovery package digest mismatch' }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $Pin) { throw 'Unexpected signer' }
+}
+function Get-Owner {
+    if (Get-Process -Name $Product -ErrorAction SilentlyContinue) { throw 'Close the application first' }
+    if ($Product -eq 'DIIISPL' -and (Get-Process -Name explorer -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Modules } | Where-Object { $_.ModuleName -eq 'DIIISPL.ExplorerTAP.dll' })) { throw 'Loaded integration' }
+    if ((Test-Path "HKCU:\$key\Inno") -or (Test-Path "HKCU:\$arp")) { throw 'Conflicting user registration' }
+    if (Test-Path $app) { Assert-Plain $app }
+    $ids = @([MigrationOwner]::Find($family) | Where-Object { $_ })
+    $folder = Get-ItemPropertyValue "HKLM:\$key" InstallFolder -ErrorAction SilentlyContinue
+    $inno = Test-Path "HKLM:\$key\Inno"
+    if ($inno -ne (Test-Path "HKLM:\$arp") -or $ids.Count -gt 1 -or
+        ($inno -and ($ids.Count -or $folder)) -or ([bool]$folder -ne ($ids.Count -eq 1))) { throw 'Ambiguous registration' }
+    if ($ids.Count) {
+        if ($folder.TrimEnd('\') -ne $app -or $installer.ProductInfo($ids[0],'VersionString') -ne $plan.version -or
+            $ids[0] -ne $plan.productCode -or (Get-Digest $exe) -ne $plan.oldExe) { throw 'Unexpected MSI owner' }
+        return 'bridge'
+    }
+    if ($inno) {
+        $state = Get-ItemProperty "HKLM:\$key\Inno"
+        if ($state.InstallDir -ne $app -or $state.Build -ne $plan.number -or $state.Version -ne $plan.version -or
+            $state.Phase -cne $plan.channel) { throw 'Unexpected Inno owner' }
+        return 'inno'
+    }
+    return 'none'
+}
+function Get-Shortcut {
+    if (!(Test-Path $link)) { return $false }
+    Assert-Plain $link
+    if ((New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -ne $exe) { throw 'Unrelated shortcut' }
+    return $true
+}
+function Save-State([string]$Phase) {
+    $record = @{attempt=$Attempt; manifest=$ManifestHash; phase=$Phase; shortcut=$shortcut; settings=$profileHash}
+    $temp = Join-Path $txn ([guid]::NewGuid().ToString('N'))
+    $stream = [IO.File]::Open($temp,'CreateNew','Write','None')
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Compress))
+        $stream.Write($bytes,0,$bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+    if (Test-Path $journal) { [IO.File]::Replace($temp,$journal,"$temp.previous") }
+    else { [IO.File]::Move($temp,$journal) }
+    Write-Host "TRACE migration $Product $Phase"
+}
+function Assert-Settings {
+    if ((Get-SettingsHash) -ne $profileHash) { throw 'Settings changed' }
+}
+function Assert-Installed([string]$Kind) {
+    if ((Get-Owner) -ne $Kind -or (Get-Shortcut) -ne $shortcut) { throw 'Owner or shortcut mismatch' }
+    Assert-Settings
+    if ($Kind -eq 'inno') {
+        foreach ($file in 'unins000.exe','unins000.dat') {
+            $uninstall = Join-Path $app $file
+            Assert-Plain $uninstall
+            if ((Get-Item $uninstall).Length -le 0) { throw 'Incomplete Inno uninstaller' }
+        }
+        foreach ($item in $plan.files) {
+            if ((Get-Digest (Join-Path $app $item.name)) -ne $item.hash) { throw 'Payload mismatch' }
+        }
+    }
+}
+function Assert-Partial {
+    Assert-Plain $marker
+    if ([IO.File]::ReadAllText($marker) -cne $Attempt) { throw 'Foreign partial installation' }
+    $allowed = @('.migration-id|' + (Get-Digest $marker))
+    foreach ($item in $plan.files) { $allowed += "$($item.name)|$($item.hash)" }
+    if ($Product -eq 'MagicKeys') { $allowed += 'layouts/' }
+    foreach ($line in (Get-Inventory $app)) {
+        if ($line -cnotin $allowed -and $line -cnotmatch '^unins000\.(dat|exe|msg)\|[0-9A-F]{64}$') { throw 'Unexpected partial file' }
+    }
+}
+function Invoke-Bridge([string]$Mode) {
+    Assert-Settings
+    Assert-Package $cache $plan.msi $plan.legacy
+    $argsMsi = '/{0} "{1}" /qn /norestart SHORTCUTCHOSEN=1 INSTALLSHORTCUT={2}' -f $Mode,$cache,[int]$shortcut
+    $job = Start-Process $msiexec -ArgumentList $argsMsi -Wait -PassThru
+    if ($job.ExitCode -ne 0) { throw "Windows Installer returned $($job.ExitCode)" }
+}
+function Resolve-Transaction([string]$Phase) {
+    Assert-Settings
+    $owner = Get-Owner
+    if ($owner -eq 'inno' -and $Phase -eq 'installing') {
+        Assert-Installed inno
+        if (Test-Path $marker) {
+            Assert-Plain $marker
+            if ([IO.File]::ReadAllText($marker) -cne $Attempt) { throw 'Wrong transaction marker' }
+            [IO.File]::Delete($marker)
+        }
+        Save-State 'complete'
+        return
+    }
+    if ($owner -eq 'bridge') {
+        Assert-Installed bridge
+        Save-State 'restored'
+        return
+    }
+    if ($owner -ne 'none' -or (Get-Shortcut)) { throw 'Unsafe rollback state' }
+    Assert-Package $cache $plan.msi $plan.legacy
+    if (Test-Path $app) {
+        if ($Phase -ne 'installing' -or (Test-Path $partial)) { throw 'Unowned installation directory' }
+        Assert-Partial
+        [IO.Directory]::Move($app,$partial)
+    }
+    Save-State 'restoring'
+    if ((Get-Owner) -ne 'none' -or (Test-Path $app)) { throw 'Owner changed before recovery' }
+    Invoke-Bridge i
+    Assert-Installed bridge
+    Save-State 'restored'
+}
+
+function Assert-Idle {
+    # The controller might have been interrupted while the installer kept running.
+    $busy = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ProcessId -ne $PID -and ($_.Name -in 'setup.exe','setup.tmp','unins000.exe' -or
+        ($_.Name -eq 'msiexec.exe' -and $_.CommandLine -match 'bridge\.msi') -or
+        ($_.Name -like '*.tmp' -and $_.CommandLine -like "*$Attempt*"))
+    })
+    if ($busy.Count) { throw 'Another installation is active' }
+}
+function Assert-Manifest {
+    if ($plan.product -cne $Product -or $plan.attempt -cne $Attempt -or $plan.family -ne $family -or
+        $plan.channel -cne $(if ($Product -eq 'MagicKeys') { 'DEV' } else { 'STABLE' }) -or
+        $plan.version -notmatch '^\d+\.\d+\.\d+$' -or $plan.bridgeNumber -le 0 -or
+        [long]$plan.number -le [long]$plan.bridgeNumber -or $plan.legacy -eq $plan.successor) { throw 'Incompatible migration plan' }
+    $required = @("$Product.exe",'README.md','LICENSE.txt')
+    if ($Product -eq 'DIIISPL') { $required += 'MANUAL.md' }
+    $names = @()
+    foreach ($item in $plan.files) {
+        $layout = $Product -eq 'MagicKeys' -and $item.name -cmatch '^layouts/[A-Za-z0-9_-]+\.xml$' -and
+            $item.name -notmatch '^layouts/(AUX|PRN|NUL|CON|COM[1-9]|LPT[1-9])\.xml$'
+        if ((!$layout -and $item.name -cnotin $required) -or
+            $item.hash -notmatch '^[A-F0-9]{64}$' -or $item.name -in $names) { throw 'Invalid payload index' }
+        $names += $item.name
+    }
+    if ($Product -eq 'MagicKeys' -and !($names -match '^layouts/')) { throw 'Missing layouts' }
+    foreach ($name in $required) {
+        if ($name -cnotin $names) { throw 'Incomplete payload' }
+    }
+}
+function Assert-Database {
+    $db = $installer.OpenDatabase($cache,0)
+    try {
+        $expected = @{ProductCode=$plan.productCode; UpgradeCode=$family; ProductVersion=$plan.version; ProductName=$Product}
+        foreach ($field in $expected.Keys) {
+            $view = $db.OpenView("SELECT Value FROM Property WHERE Property = '$field'")
+            try {
+                $view.Execute()
+                if ($view.Fetch().StringData(1) -ne $expected[$field]) { throw "Bridge mismatch $field" }
+            } finally { $view.Close() }
+        }
+    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($db) }
+}
+
+[void][IO.Directory]::CreateDirectory($homeDir)
+Assert-Plain $homeDir
+$gate = [IO.File]::Open("$homeDir\lock",'OpenOrCreate','ReadWrite','None')
+$locks = @()
+try {
+    Assert-Idle
+    if ($Action -eq 'Start') {
+        if (Test-Path $txn) { throw 'Attempt already exists' }
+        foreach ($prior in (Get-ChildItem -LiteralPath $homeDir -Directory -Force)) {
+            Assert-Plain $prior.FullName
+            $previous = Join-Path $prior.FullName 'state.json'
+            if ((Test-Path $previous) -and (Get-Content $previous -Raw | ConvertFrom-Json).phase -notin 'complete','restored') {
+                throw 'Unfinished migration requires recovery'
+            }
+        }
+        [void][IO.Directory]::CreateDirectory($txn)
+        foreach ($file in 'manifest.json','bridge.msi','setup.exe') {
+            $src = Join-Path $Bundle $file
+            Assert-Plain $src
+            [IO.File]::Copy($src,(Join-Path $txn $file),$false)
+        }
+    }
+    Assert-Plain $txn
+    $manifest = Join-Path $txn 'manifest.json'
+    foreach ($file in $manifest,$cache) {
+        Assert-Plain $file
+        $locks += [IO.File]::OpenRead($file)
+    }
+    if ((Get-Digest $manifest) -ne $ManifestHash) { throw 'Manifest digest mismatch' }
+    $plan = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    Assert-Manifest
+    Assert-Package $cache $plan.msi $plan.legacy
+    Assert-Database
+    if ($Action -eq 'Resume') {
+        Assert-Plain $journal
+        $saved = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
+        if ($saved.attempt -cne $Attempt -or $saved.manifest -ne $ManifestHash -or $saved.shortcut -isnot [bool] -or
+            $saved.phase -cnotin 'detaching','installing','restoring','complete','restored') { throw 'Invalid journal' }
+        $shortcut = $saved.shortcut
+        $profileHash = $saved.settings
+        if ($saved.phase -in 'complete','restored') {
+            if ($saved.phase -eq 'complete') { Assert-Installed inno } else { Assert-Installed bridge }
+            Write-Host "TRACE already $($saved.phase)"
+            return
+        }
+        Resolve-Transaction $saved.phase
+        return
+    }
+    Assert-Plain $setup
+    $locks += [IO.File]::OpenRead($setup)
+    Assert-Package $setup $plan.setup $plan.successor
+    $shortcut = Get-Shortcut
+    $profileHash = Get-SettingsHash
+    Assert-Installed bridge
+    $task = if ($shortcut) { 'shortcut' } else { '""' }
+    $options = "/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=$task /MIGRATIONID=$Attempt"
+    $result = $null
+    Save-State 'detaching'
+    try {
+        Invoke-Bridge x
+        Assert-Settings
+        if ((Get-Owner) -ne 'none' -or (Test-Path $app) -or (Get-Shortcut)) { throw 'MSI not detached' }
+        Save-State 'installing'
+        Assert-Package $setup $plan.setup $plan.successor
+        $job = Start-Process $setup -ArgumentList $options -Wait -PassThru
+        $result = $job.ExitCode
+        Write-Host "TRACE Setup exit $($job.ExitCode)"
+    } finally {
+        Assert-Idle
+        $phase = (Get-Content $journal -Raw | ConvertFrom-Json).phase
+        if ($phase -eq 'installing' -and $result -ne 0 -and (Get-Owner) -eq 'inno') { throw 'Unexpected registration after failed install' }
+        Resolve-Transaction $phase
+    }
+    if ((Get-Content $journal -Raw | ConvertFrom-Json).phase -eq 'restored') { exit 10 }
+    if ($result -ne 0) { throw 'Setup did not complete successfully' }
+} finally {
+    foreach ($stream in $locks) { $stream.Dispose() }
+    $gate.Dispose()
+}

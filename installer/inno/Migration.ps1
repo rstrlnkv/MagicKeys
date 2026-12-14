@@ -10,6 +10,9 @@ param(
     [switch]$Consent
 )
 $ErrorActionPreference = 'Stop'
+if ($Attempt -cnotmatch '\A[0-9a-f]{32}\z' -or $ManifestHash -notmatch '\A[0-9a-f]{64}\z') {
+    throw 'Invalid recovery identity'
+}
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or ![Environment]::Is64BitProcess -or
@@ -27,6 +30,7 @@ $setup = Join-Path $txn 'setup.exe'
 $marker = Join-Path $app '.migration-id'
 $journal = Join-Path $txn 'state.json'
 $partial = Join-Path $txn 'partial'
+$prepared = Join-Path $txn 'prepared'
 $settings = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $Product
 $link = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) "$Product.lnk"
 $family = if ($Product -eq 'MagicKeys') { '{A32F9840-B221-44E1-85E5-02D76E790FA2}' } else { '{0E2BE8B0-FF5F-4590-9D0A-F7D9E6C6BDC1}' }
@@ -60,6 +64,18 @@ using System.Text;
 public static class MigrationOwner {
     [DllImport("msi.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern uint MsiEnumRelatedProductsW(string family, uint reserved, uint index, StringBuilder product);
+    [DllImport("advapi32.dll", ExactSpelling=true)]
+    private static extern int RegFlushKey(Microsoft.Win32.SafeHandles.SafeRegistryHandle key);
+
+    public static void FlushRegistration() {
+        using (var machine = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64))
+        using (var software = machine.OpenSubKey("SOFTWARE")) {
+            int result = RegFlushKey(software.Handle);
+            if (result != 0) throw new System.ComponentModel.Win32Exception(result);
+        }
+    }
+
     public static string Find(string family) {
         string product = null;
         for (int i = 0; i < 2; i++) {
@@ -92,9 +108,9 @@ function Get-Inventory([string]$Path, [string]$Prefix = '') {
         } else { "$name|$(Get-Digest $entry.FullName)" }
     }
 }
-function Get-SettingsHash {
-    $items = @(Get-Inventory $settings)
-    if (!$items.Count) { throw 'Missing profile' }
+function Get-TreeHash([string]$Path) {
+    $items = @(Get-Inventory $Path)
+    if (!$items.Count) { throw 'Missing inventory' }
     $sha = [Security.Cryptography.SHA256]::Create()
     try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($items -join [char]10)))).Replace('-','') }
     finally { $sha.Dispose() }
@@ -104,7 +120,7 @@ function Assert-Package($Path,$Hash,$Pin) {
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $Pin) { throw 'Unexpected signer' }
 }
-function Get-Owner {
+function Get-Owner([switch]$InspectRepair) {
     if (Get-Process -Name $Product -ErrorAction SilentlyContinue) { throw 'Close the application first' }
     if ($Product -eq 'DIIISPL' -and (Get-Process -Name explorer -ErrorAction SilentlyContinue |
         ForEach-Object { $_.Modules } | Where-Object { $_.ModuleName -eq 'DIIISPL.ExplorerTAP.dll' })) { throw 'Loaded integration' }
@@ -123,7 +139,14 @@ function Get-Owner {
         ($inno -and ($ids.Count -or $folder)) -or ([bool]$folder -ne ($ids.Count -eq 1))) { throw 'Ambiguous registration' }
     if ($ids.Count) {
         if ($folder.TrimEnd('\') -ne $app -or $installer.ProductInfo($ids[0],'VersionString') -ne $plan.version -or
-            $ids[0] -ne $plan.productCode -or (Get-Digest $exe) -ne $plan.oldExe) { throw 'Unexpected MSI owner' }
+            $ids[0] -ne $plan.productCode) { throw 'Unexpected MSI owner' }
+        # A registration can survive a hard reset even though the bridge files
+        # are gone. Never classify that as a healthy install or a foreign MSI.
+        if ($InspectRepair -and !(Test-Path $app)) { return 'registered-only' }
+        if ($InspectRepair -and (Test-Path $marker)) { return 'mixed' }
+        if (!(Test-Path $exe -PathType Leaf) -or (Get-Digest $exe) -ne $plan.oldExe) {
+            throw 'Unexpected MSI owner'
+        }
         return 'bridge'
     }
     if ($inno) {
@@ -141,7 +164,7 @@ function Get-Shortcut {
     return $true
 }
 function Save-State([string]$Phase) {
-    $record = @{attempt=$Attempt; manifest=$ManifestHash; phase=$Phase; shortcut=$shortcut; settings=$profileHash}
+    $record = @{attempt=$Attempt; manifest=$ManifestHash; phase=$Phase; shortcut=$shortcut; settings=$profileHash; bridgeTree=$bridgeTree}
     $temp = Join-Path $txn ([guid]::NewGuid().ToString('N'))
     $stream = [IO.File]::Open($temp,'CreateNew','Write','None')
     try {
@@ -154,11 +177,12 @@ function Save-State([string]$Phase) {
     Write-Host "TRACE migration $Product $Phase"
 }
 function Assert-Settings {
-    if ((Get-SettingsHash) -ne $profileHash) { throw 'Settings changed' }
+    if ((Get-TreeHash $settings) -ne $profileHash) { throw 'Settings changed' }
 }
 function Assert-Installed([string]$Kind) {
     if ((Get-Owner) -ne $Kind -or (Get-Shortcut) -ne $shortcut) { throw 'Owner or shortcut mismatch' }
     Assert-Settings
+    if ($Kind -eq 'bridge' -and (Get-TreeHash $app) -ne $bridgeTree) { throw 'Bridge inventory mismatch' }
     if ($Kind -eq 'inno') {
         foreach ($file in 'unins000.exe','unins000.dat') {
             $uninstall = Join-Path $app $file
@@ -170,17 +194,25 @@ function Assert-Installed([string]$Kind) {
         }
     }
 }
-function Assert-Partial {
-    Assert-Plain $marker
-    if ([IO.File]::ReadAllText($marker) -cne $Attempt) { throw 'Foreign partial installation' }
-    $allowed = @('.migration-id|' + (Get-Digest $marker))
+function Assert-Partial([string]$Path) {
+    Assert-Plain $Path
+    $proof = Join-Path $Path '.migration-id'
+    Assert-Plain $proof
+    if ([IO.File]::ReadAllText($proof) -cne $Attempt) { throw 'Foreign partial installation' }
+    $allowed = @('.migration-id|' + (Get-Digest $proof))
     foreach ($item in $plan.files) { $allowed += "$($item.name)|$($item.hash)" }
     if ($Product -eq 'MagicKeys') { $allowed += 'layouts/' }
-    foreach ($line in (Get-Inventory $app)) {
+    foreach ($line in (Get-Inventory $Path)) {
         if ($line -cnotin $allowed -and $line -cnotmatch '^unins000\.(dat|exe|msg)\|[0-9A-F]{64}$') { throw 'Unexpected partial file' }
     }
 }
-function Invoke-Bridge([string]$Mode) {
+function Sync-Transaction {
+    # Persist the renamed journal and cached media, not just the temporary file.
+    $drive = [IO.Path]::GetPathRoot($txn)
+    if ($drive -notmatch '^[A-Za-z]:\\$') { throw 'Local transaction volume required' }
+    Write-VolumeCache -DriveLetter $drive[0] -ErrorAction Stop
+}
+function Invoke-Bridge([ValidateSet('x','i')][string]$Mode) {
     Assert-Settings
     Assert-Package $cache $plan.msi $plan.legacy
     $argsMsi = '/{0} "{1}" /qn /norestart SHORTCUTCHOSEN=1 INSTALLSHORTCUT={2}' -f $Mode,$cache,[int]$shortcut
@@ -189,7 +221,8 @@ function Invoke-Bridge([string]$Mode) {
 }
 function Resolve-Transaction([string]$Phase) {
     Assert-Settings
-    $owner = Get-Owner
+    $recoverable = $Phase -in 'installing','failed','restoring'
+    $owner = Get-Owner -InspectRepair:$recoverable
     if ($owner -eq 'inno' -and $Phase -eq 'failed') { throw 'Registration present after failed Setup' }
     if ($owner -eq 'inno' -and $Phase -eq 'installing') {
         Assert-Installed inno
@@ -206,15 +239,36 @@ function Resolve-Transaction([string]$Phase) {
         Save-State 'restored'
         return
     }
-    if ($owner -ne 'none' -or (Get-Shortcut)) { throw 'Unsafe rollback state' }
+    if ($owner -notin 'mixed','registered-only','none') { throw 'Unsafe rollback state' }
+    if ((Get-Shortcut) -and (!$shortcut -or $owner -eq 'none')) { throw 'Unexpected shortcut' }
     Assert-Package $cache $plan.msi $plan.legacy
     if (Test-Path $app) {
         if ($Phase -notin 'installing','failed' -or (Test-Path $partial)) { throw 'Unowned installation directory' }
-        Assert-Partial
+        Assert-Partial $app
         [IO.Directory]::Move($app,$partial)
     }
+    # Revalidate quarantined bytes even when resuming after the move. A
+    # missing application directory alone never authorizes registered repair.
+    if (Test-Path $partial) { Assert-Partial $partial }
+    elseif ($owner -eq 'registered-only') {
+        # A rolled back directory rename can leave the flushed ticket in place.
+        Assert-Partial $prepared
+        if (@(Get-ChildItem -LiteralPath $prepared -Force).Count -ne 1) { throw 'Invalid prepared directory' }
+    } elseif ($owner -ne 'none') { throw 'No transaction-bound partial installation' }
     Save-State 'restoring'
-    if ((Get-Owner) -ne 'none' -or (Test-Path $app)) { throw 'Owner changed before recovery' }
+    Sync-Transaction
+    $current = Get-Owner -InspectRepair
+    if (Test-Path $app) { throw 'Directory changed before recovery' }
+    if ($owner -in 'mixed','registered-only' -and $current -eq 'registered-only') {
+        # The cached MSI is already verified and locked. Repeat its normal
+        # detach/install sequence rather than relying on a damaged source list.
+        if (Test-Path $partial) { Assert-Partial $partial } else { Assert-Partial $prepared }
+        Write-Host 'TRACE repairing registered bridge'
+        Invoke-Bridge x
+        [MigrationOwner]::FlushRegistration()
+        Sync-Transaction
+    } elseif ($owner -ne 'none' -or $current -ne 'none') { throw 'Owner changed before recovery' }
+    if ((Get-Owner) -ne 'none' -or (Test-Path $app) -or (Get-Shortcut)) { throw 'MSI not detached for recovery' }
     Invoke-Bridge i
     Assert-Installed bridge
     Save-State 'restored'
@@ -303,6 +357,8 @@ try {
             $saved.phase -cnotin 'detaching','installing','failed','restoring','complete','restored') { throw 'Invalid journal' }
         $shortcut = $saved.shortcut
         $profileHash = $saved.settings
+        $bridgeTree = $saved.bridgeTree
+        if ($bridgeTree -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid bridge inventory' }
         if ($saved.phase -in 'complete','restored') {
             if ($saved.phase -eq 'complete') { Assert-Installed inno } else { Assert-Installed bridge }
             Write-Host "TRACE already $($saved.phase)"
@@ -315,17 +371,36 @@ try {
     $locks += [IO.File]::OpenRead($setup)
     Assert-Package $setup $plan.setup $plan.successor
     $shortcut = Get-Shortcut
-    $profileHash = Get-SettingsHash
+    $profileHash = Get-TreeHash $settings
+    $bridgeTree = Get-TreeHash $app
     Assert-Installed bridge
     $task = if ($shortcut) { 'shortcut' } else { '""' }
     $options = "/ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=$task /MIGRATIONID=$Attempt"
     $result = $null
+    # Prepare the marker outside the installation. Setup will move the
+    # directory as one unit. No unflushed marker write follows detachment.
+    [void](New-Item -ItemType Directory -Path $prepared -ErrorAction Stop)
+    $ticket = Join-Path $prepared '.migration-id'
+    $stream = [IO.File]::Open($ticket,'CreateNew','Write','None')
+    try {
+        $bytes = [Text.Encoding]::ASCII.GetBytes($Attempt)
+        $stream.Write($bytes,0,$bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
     Save-State 'detaching'
     try {
+        Sync-Transaction
+        Assert-Installed bridge
         Invoke-Bridge x
         Assert-Settings
         if ((Get-Owner) -ne 'none' -or (Test-Path $app) -or (Get-Shortcut)) { throw 'MSI not detached' }
+        [MigrationOwner]::FlushRegistration()
         Save-State 'installing'
+        Sync-Transaction
+        Assert-Partial $prepared
+        if (@(Get-ChildItem -LiteralPath $prepared -Force).Count -ne 1 -or
+            (Get-Owner) -ne 'none' -or (Test-Path $app)) { throw 'Unsafe installation boundary' }
+        Write-Host 'TRACE detached registry and transaction checkpoint persisted'
         Assert-Package $setup $plan.setup $plan.successor
         $job = Start-Process $setup -ArgumentList $options -Wait -PassThru
         $result = $job.ExitCode

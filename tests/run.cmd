@@ -1,6 +1,7 @@
 @echo off
 chcp 65001>nul
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
 set NETDIR=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
 if not exist "%NETDIR%\csc.exe" set NETDIR=%WINDIR%\Microsoft.NET\Framework\v4.0.30319
 if not exist "%NETDIR%\csc.exe" (
@@ -15,6 +16,7 @@ set CODE="%SRC%\BuildInfo.cs" "%SRC%\BuildInfo.g.cs" "%SRC%\Updater.cs" "%SRC%\R
 
 rem Проверяем метаданные собранной программы. Не пересобираем выпуск с тем же номером.
 findstr /c:"BuildIdentifier" "%SRC%\BuildInfo.g.cs" >nul 2>nul
+if not errorlevel 0 exit /b 1
 if errorlevel 1 (
   set "MAGICKEYS_BUILD_METADATA="
   call "%ROOT%\scripts\build.cmd" || exit /b 1
@@ -22,33 +24,33 @@ if errorlevel 1 (
 
 "%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /define:MAGICKEYS_TESTS /main:MagicKeys.SettingsTests ^
   /out:"%ROOT%\MagicKeys.Tests.exe" %REFS% %CODE% "%ROOT%\tools\BuildMetadata.cs" "%~dp0SettingsTests.cs"
-if errorlevel 1 exit /b 1
+if not "%ERRORLEVEL%"=="0" exit /b 1
 
-if /i "%~1"=="--updater-only" (
-  "%ROOT%\MagicKeys.Tests.exe" --updater-only
-  if errorlevel 1 (
-    del "%ROOT%\MagicKeys.Tests.exe" >nul 2>&1
-    exit /b 1
-  )
-  del "%ROOT%\MagicKeys.Tests.exe" >nul 2>&1
-  exit /b 0
-)
+if /i "%~1"=="--updater-only" goto updater_only
 
 "%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /define:MAGICKEYS_TESTS /main:MagicKeys.WindowTests ^
   /resource:"%ROOT%\CHANGELOG.ru.md",changelog ^
   /resource:"%SRC%\Changelog.dev.ru.md",changelog.dev.ru ^
   /out:"%ROOT%\MagicKeys.WindowTests.exe" %REFS% %CODE% "%~dp0WindowTests.cs"
-if errorlevel 1 exit /b 1
+if not "%ERRORLEVEL%"=="0" exit /b 1
 
+rem Compare with zero because Windows exception exit codes can be negative.
 set RC=0
 echo === настройки ===
 "%ROOT%\MagicKeys.Tests.exe"
-if errorlevel 1 set RC=1
+if not "%ERRORLEVEL%"=="0" set RC=1
 echo.
 echo === окно ===
 "%ROOT%\MagicKeys.WindowTests.exe"
-if errorlevel 1 set RC=1
+if not "%ERRORLEVEL%"=="0" set RC=1
 
 del "%ROOT%\MagicKeys.Tests.exe" >nul 2>&1
 del "%ROOT%\MagicKeys.WindowTests.exe" >nul 2>&1
 exit /b %RC%
+
+:updater_only
+"%ROOT%\MagicKeys.Tests.exe" --updater-only
+set RC=%ERRORLEVEL%
+del "%ROOT%\MagicKeys.Tests.exe" >nul 2>&1
+if not "%RC%"=="0" exit /b 1
+exit /b 0

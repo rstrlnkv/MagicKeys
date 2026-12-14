@@ -66,6 +66,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 namespace PRODUCT {
     internal static class Text {
+        public const string ErrNoRights="rights", ErrDriver="driver", ErrHardware="hardware",
+                            ErrCombination="combination", ErrImpossible="impossible", ErrUnexplained="other";
         public const string TamperedFile="tampered", SignatureUnconfirmed="unsigned",
                             SignatureRejected="rejected", ForeignKey="foreign";
     }

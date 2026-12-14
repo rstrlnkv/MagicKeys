@@ -44,7 +44,9 @@ def harness(product, code, fixture_pin):
     if pin not in code or "private static int Verify(" not in methods:
         raise ValueError("Unexpected reader")
     extra = ""
+    foreign = "Text.ForeignKey"
     if product == "MagicKeys":
+        foreign = re.search(r'SignerThumbprint, StringComparison.OrdinalIgnoreCase\)\)\s+return ("[^"]+");', methods).group(1)
         extra = re.search(r"private const int CheckFailed = [^;]+;", code).group()
     # Only the error labels are substituted for the DIIISPL UI.
     template = """
@@ -52,9 +54,12 @@ def harness(product, code, fixture_pin):
         SIGNER
         EXTRA
         public static string Check(string path) { return SignatureProblem(path); }
+        public static bool RefusesTrustedSuccessor(string path) {
+            return Verify(path) == 0 && Check(path) == FOREIGN;
+        }
         METHODS
     }
-    """.replace("EXTRA", extra).replace("METHODS", methods)
+    """.replace("FOREIGN", foreign).replace("EXTRA", extra).replace("METHODS", methods)
     return """
 using System;
 using System.Runtime.InteropServices;
@@ -73,7 +78,7 @@ namespace PRODUCT {
             if (Published.Check(args[0]) != null) return 2;
             if (Published.Check(args[1]) == null || Published.Check(args[2]) == null) return 3;
             if (Fixture.Check(args[1]) != null) return 4;
-            if (Fixture.Check(args[2]) == null || Fixture.Check(args[0]) == null) return 5;
+            if (!Fixture.RefusesTrustedSuccessor(args[2]) || Fixture.Check(args[0]) == null) return 5;
             return 0;
         }
     }

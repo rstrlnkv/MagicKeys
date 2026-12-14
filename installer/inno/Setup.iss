@@ -42,6 +42,13 @@ ru.Legacy=Обнаружена установка MSI. Обновите прог
 [Tasks]
 Name: "shortcut"; Description: "{cm:Shortcut}"
 
+#ifdef MigrationLab
+; The marker reserves the directory before Inno records ownership.
+; Remove only the empty application folder at uninstall.
+[Dirs]
+Name: "{app}"; Flags: uninsalwaysuninstall
+#endif
+
 [Files]
 Source: "payload\{#Product}.exe"; DestDir: "{app}"; Flags: replacesameversion
 Source: "payload\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -130,6 +137,21 @@ begin
     else if DirExists(SelectedDir) then Exit;
 #if (Product == "DIIISPL") && (Channel != "DEV")
     if FileExists(SelectedDir + '\DIIISPL.ExplorerTAP.dll') then Exit;
+#endif
+#ifdef MigrationLab
+    if not RegKeyExists(Root, StateKey) then
+    begin
+      if not IsAdminInstallMode then Exit;
+      if Length(ExpandConstant('{param:MIGRATIONID|}')) <> 32 then Exit;
+      // Bind only a newly created directory to the disposable transaction.
+      if not CreateDir(SelectedDir) then Exit;
+      if not SaveStringToFile(AddBackslash(SelectedDir) + '.migration-id',
+          ExpandConstant('{param:MIGRATIONID|}'), False) then
+      begin
+        RemoveDir(SelectedDir);
+        Exit;
+      end;
+    end;
 #endif
     Result := '';
   except

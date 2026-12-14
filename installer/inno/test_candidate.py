@@ -65,6 +65,19 @@ class Candidate(unittest.TestCase):
                     subprocess.run([compiler, '/Q', 'Setup.iss'], cwd=out, check=True, timeout=90)
                     self.assertGreater((out / (stem + '.exe')).stat().st_size, 0)
 
+                    if (product, stage) in (('MagicKeys', 'DEV'), ('DIIISPL', 'RC')):
+                        subprocess.run([compiler, '/DMigrationLab', '/Q', 'Setup.iss'],
+                                       cwd=out, check=True, timeout=90)
+                        self.assertGreater((out / (stem + '.exe')).stat().st_size, 0)
+
+    def test_migration_marker_and_cleanup_are_lab_only(self):
+        source = (c.HERE/'Setup.iss').read_text(encoding='utf-8')
+        for action in ('.migration-id', 'uninsalwaysuninstall', 'CreateDir(SelectedDir)'):
+            start, tail = source.split(action)
+            self.assertGreater(start.rfind('#ifdef MigrationLab'), start.rfind('#endif'))
+            self.assertIn('#endif', tail)
+        self.assertNotIn('[UninstallDelete]', source)
+
     def test_reserved_identity(self):
         plan, _ = self.fixture('MagicKeys', 'DEV')
         c.validate('MagicKeys', plan)

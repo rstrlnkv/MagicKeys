@@ -17,8 +17,26 @@ $inno = "$key\Inno"
 $arp = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$Product.Inno_is1"
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) "$Product.lnk"
 $family = if ($Product -eq 'MagicKeys') { 'A32F9840-B221-44E1-85E5-02D76E790FA2' } else { '0E2BE8B0-FF5F-4590-9D0A-F7D9E6C6BDC1' }
-$installer = New-Object -ComObject WindowsInstaller.Installer
-function Count-Msi { return $installer.RelatedProducts("{$family}").Count }
+# PowerShell can unwrap a COM string collection into a scalar or null.
+# Only ERROR_NO_MORE_ITEMS denotes the end of a successful enumeration.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class MigrationProducts {
+    [DllImport("msi.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern uint MsiEnumRelatedProductsW(string family, uint reserved, uint index, StringBuilder product);
+    public static int Count(string family) {
+        for (int i = 0; i < 2; i++) {
+            var code = MsiEnumRelatedProductsW(family, 0, (uint)i, new StringBuilder(39));
+            if (code == 259) return i;
+            if (code != 0) throw new InvalidOperationException("MSI enumeration failed: " + code);
+        }
+        throw new InvalidOperationException("Duplicate MSI registrations");
+    }
+}
+'@
+function Count-Msi { return [MigrationProducts]::Count("{$family}") }
 foreach ($path in @($dir,$profileDir,$key,$arp,$shortcut,"HKCU:\Software\$Product\Inno")) {
     if (Test-Path -LiteralPath $path) { throw "Expected a clean VM for $Product" }
 }

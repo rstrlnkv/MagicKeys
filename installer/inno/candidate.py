@@ -111,6 +111,17 @@ def stage(product, plan, payload, hashes, out):
     return target
 
 
+def render(product, plan, out):
+    validate(product, plan)
+    stem = product + '-' + plan['version'] + '-' + plan['buildIdentifier'] + '-candidate'
+    values = dict(Product=product, Family=plan['family'], Version=plan['version'],
+                  Number=plan['buildNumber'], Channel=plan['channel'], Stem=stem)
+    declarations = ''.join(f'#define {k} "{v}"\n' for k,v in values.items())
+    template = (HERE / 'Setup.iss').read_text(encoding='utf-8')
+    (out/'Setup.iss').write_text(declarations + template, encoding='utf-8-sig')
+    return stem
+
+
 def build(product, plan, payload, hashes, out, compiler, compiler_hash):
     require(os.name == 'nt', 'Windows is required to verify Authenticode and compile Setup')
     check_entry(compiler)
@@ -121,12 +132,7 @@ def build(product, plan, payload, hashes, out, compiler, compiler_hash):
     subprocess.run([ps, '-NoProfile', '-NonInteractive', '-File', HERE / 'VerifyPayload.ps1',
                     '-Product', product, '-Plan', out/'plan.json', '-Payload', target], check=True)
     verify_files(product, plan, target, hashes)
-    stem = product + '-' + plan['version'] + '-' + plan['buildIdentifier'] + '-candidate'
-    values = dict(Product=product, Family=plan['family'], Version=plan['version'],
-                  Number=plan['buildNumber'], Channel=plan['channel'], Stem=stem)
-    declarations = ''.join(f'#define {k} "{v}"\n' for k,v in values.items())
-    template = (HERE / 'Setup.iss').read_text(encoding='utf-8')
-    (out/'Setup.iss').write_text(declarations + template, encoding='utf-8-sig')
+    stem = render(product, plan, out)
     subprocess.run([compiler, 'Setup.iss'], cwd=out, check=True)
     verify_files(product, plan, target, hashes)
     setup = out / (stem + '.exe')

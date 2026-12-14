@@ -17,6 +17,19 @@ jobs:
       - name: Verify test runner exit codes
         shell: powershell
         run: .\tests\run-exit-check.ps1
+      - name: Check installer transitions and compile isolated Setup fixtures
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (Test-Path -LiteralPath $compiler) {
+            $env:INNO_FIXTURE_COMPILER = $compiler
+          } else {
+            Write-Warning 'No hosted Inno compiler. Setup compilation remains unverified.'
+          }
+          python -B installer/inno/test_candidate.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -B installer/inno/test_bridge.py
+          if ($LASTEXITCODE) { exit 1 }
       - name: Verify update scheduling and transfers offline
         shell: cmd
         run: |

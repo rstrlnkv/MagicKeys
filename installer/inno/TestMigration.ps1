@@ -72,17 +72,17 @@ if ($Product -eq 'MagicKeys') {
     [IO.File]::WriteAllText("$payload\layouts\sample.xml",'<sample/>')
 } else { [IO.File]::WriteAllText("$payload\MANUAL.md",'Fixture') }
 
-function Assert-Signed([string]$path) {
+function Assert-Signed([string]$path, $expected = $cert) {
     $s = Get-AuthenticodeSignature -LiteralPath $path
-    if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+    if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $expected.Thumbprint) {
         throw "Rejected test signature on $path ($($s.Status))"
     }
 }
-function Sign-Fixture([string]$path) {
+function Sign-Fixture([string]$path, $identity = $cert) {
     if (![IO.Path]::GetFullPath($path).StartsWith("$work\",[StringComparison]::OrdinalIgnoreCase)) {
         throw 'Only temporary fixtures can be signed'
     }
-    [void](Set-AuthenticodeSignature -LiteralPath $path -Certificate $cert -HashAlgorithm SHA256)
+    [void](Set-AuthenticodeSignature -LiteralPath $path -Certificate $identity -HashAlgorithm SHA256)
 }
 function Run-Checked([string]$path, [string]$options, [int]$expected = 0) {
     $job = Start-Process -FilePath $path -ArgumentList $options -Wait -PassThru
@@ -92,7 +92,7 @@ function Check-Profile {
     if ((Get-FileHash -LiteralPath $profile).Hash -ne $profileHash) { throw 'Profile changed' }
 }
 function Invoke-Msi([string]$mode) {
-    Assert-Signed $msi
+    Assert-Signed $msi $oldCert
     if ((Get-FileHash $msi).Hash -ne $msiHash) { throw 'MSI changed' }
     Run-Checked "$env:SystemRoot\System32\msiexec.exe" ('/{0} "{1}" /qn /norestart INSTALLSHORTCUT=0' -f $mode,$msi)
     Check-Profile
@@ -129,8 +129,33 @@ try {
     $trust.Open('ReadWrite')
     $trust.Add($public)
     Assert-Signed $exe
-    Sign-Fixture $msi
-    Assert-Signed $msi
+    # Simulate the old signer only in this VM. The two MSIs differ only in signing.
+    $oldCert = New-SelfSignedCertificate -Type CodeSigningCert -Subject ("CN=Legacy fixture " + [guid]::NewGuid()) -KeyExportPolicy NonExportable -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddHours(2)
+    if ($oldCert.Thumbprint -eq $cert.Thumbprint) { throw 'Independent fixture keys required' }
+    $successor = Join-Path $work 'successor-only.msi'
+    Copy-Item -LiteralPath $msi -Destination $successor
+    Sign-Fixture $successor
+    Assert-Signed $successor
+    Sign-Fixture $msi $oldCert
+    $tags = @(python -B "$PSScriptRoot\legacy_probe.py" $Product $work $oldCert.Thumbprint)
+    $expectedTags = if ($Product -eq 'MagicKeys') { 1 } else { 2 }
+    if ($LASTEXITCODE -ne 0 -or $tags.Count -ne $expectedTags) { throw 'Historical inputs incomplete' }
+    foreach ($tag in $tags) {
+        $case = Join-Path $work $tag
+        $reference = @(Get-ChildItem -LiteralPath $case -File -Filter '*.msi')
+        if ($reference.Count -ne 1) { throw 'Unexpected historical MSI inventory' }
+        $probe = Join-Path $case 'Probe.exe'
+        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /codepage:65001 "/out:$probe" "$case\Native.cs" "$case\Probe.cs"
+        if ($LASTEXITCODE -ne 0) { throw 'Signature probe compilation failed' }
+        # The reference download is inspected only. Never pass it to Windows Installer.
+        & $probe $reference[0].FullName $msi $successor
+        if ($LASTEXITCODE -ne 0) { throw "Legacy check $tag failed at assertion $LASTEXITCODE" }
+        Write-Host "PASS $tag reference accepted, foreign signer refused, legacy fixture accepted, trusted successor alone refused"
+    }
+    # Keep both VM identities separate through the actual handoff.
+    $oldPublic = [Security.Cryptography.X509Certificates.X509Certificate2]::new($oldCert.RawData)
+    $trust.Add($oldPublic)
+    Assert-Signed $msi $oldCert
     $msiHash = (Get-FileHash $msi).Hash
     # The production verifier must reject the trusted but unrelated test signer.
     $rejected = $false
@@ -166,7 +191,7 @@ c.render(product,plan,work/'out')
     # The default directory must be absent here. Only MSI ownership should block Setup.
     $custom = Join-Path $env:ProgramFiles ("Migration-" + [guid]::NewGuid())
     $customExe = Join-Path $custom "$Product.exe"
-    Assert-Signed $msi
+    Assert-Signed $msi $oldCert
     Run-Checked "$env:SystemRoot\System32\msiexec.exe" ('/i "{0}" /qn /norestart INSTALLSHORTCUT=0 INSTALLFOLDER="{1}"' -f $msi,$custom)
     if ((Count-Msi) -ne 1 -or (Test-Path $dir) -or !(Test-Path $customExe)) { throw 'Unexpected custom MSI state' }
     $customHash = (Get-FileHash $customExe).Hash
@@ -201,8 +226,12 @@ c.render(product,plan,work/'out')
     if ((Test-Path $arp) -or (Test-Path $inno) -or (Test-Path $installed) -or (Count-Msi) -ne 0) { throw 'Uninstall incomplete' }
     Write-Host 'PASS machine-wide Setup, shortcut opt-out, single owner, retained profile and uninstall'
 } finally {
-    try { if ($public) { $trust.Remove($public) } } finally {
+    try {
+        if ($oldPublic) { $trust.Remove($oldPublic) }
+        if ($public) { $trust.Remove($public) }
+    } finally {
         $trust.Close()
+        if ($oldCert) { Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $oldCert.Thumbprint) -DeleteKey }
         Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $cert.Thumbprint) -DeleteKey
     }
 }

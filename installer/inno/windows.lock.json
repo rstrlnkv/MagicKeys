@@ -1,7 +1,7 @@
 {
   "Installer/Windows": {
     "sha256": {
-      "installer/inno/Migration.ps1": "e07add4f4d81b36d9ae0c99b051fe7b5616da26ca5a47581682b175424ce5894",
+      "installer/inno/Migration.ps1": "5d42559cbb1e5ef774da85935721b88c7ba04ad640a189f3a1acfb6d0e066c51",
       "installer/inno/Setup.iss": "5ffe71e3bbf35bb67bc95f0dc97e8616e4597ea36c528ae213f4bea2f97ecb1f",
       "installer/inno/TestMigration.ps1": "9215290c158f197995c22269fb31063eb16b40bb8159278dde51d3cf1804717c",
       "installer/inno/VerifyPayload.ps1": "fe4bc544ae8aa85c9bc69fde4154c8845a1a150a8aedea3ad81104c8ac011bf6",

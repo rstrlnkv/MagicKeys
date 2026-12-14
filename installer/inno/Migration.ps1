@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('MagicKeys','DIIISPL')][string]$Product,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{32}$')][string]$Attempt,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestHash,
-    [Parameter(Mandatory)][ValidateSet('Start','Resume')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Start','Resume','Supervise')][string]$Action,
     [string]$Bundle,
     [switch]$Consent
 )
@@ -15,7 +15,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $env:RUNNER_OS -cne 'Windows' -or ![Environment]::Is64BitProcess -or
     !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Disposable hosted Windows administrator required' }
-if ($Action -eq 'Start' -and (!$Consent -or !$Bundle)) { throw 'Explicit consent and verified bundle required' }
+if ($Action -ne 'Resume' -and (!$Consent -or !$Bundle)) { throw 'Explicit consent and verified bundle required' }
 
 $root = [Environment]::GetFolderPath('ProgramFiles')
 $app = Join-Path $root $Product
@@ -33,6 +33,24 @@ $family = if ($Product -eq 'MagicKeys') { '{A32F9840-B221-44E1-85E5-02D76E790FA2
 $key = "Software\$Product"
 $arp = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product.Inno_is1"
 $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+# Never replay Start. A new process reconciles actual installation state.
+if ($Action -eq 'Supervise') {
+    if (Test-Path $txn) { throw 'Attempt already exists' }
+    $arguments = @('-NoProfile','-NonInteractive','-File',$PSCommandPath,
+                   '-Product',$Product,'-Attempt',$Attempt,'-ManifestHash',$ManifestHash)
+    & "$PSHOME\powershell.exe" @arguments -Action Start -Bundle $Bundle -Consent
+    $code = $LASTEXITCODE
+    if ($code -in 0,10) { exit $code }
+    if (!(Test-Path $journal)) { throw 'No committed transaction' }
+    Write-Host 'TRACE supervisor starting recovery'
+    & "$PSHOME\powershell.exe" @arguments -Action Resume
+    if ($LASTEXITCODE -ne 0) { throw 'Supervised recovery blocked' }
+    $final = (Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json).phase
+    if ($final -eq 'restored') { exit 10 }
+    if ($final -ne 'complete') { throw 'Unresolved migration' }
+    exit 0
+}
+
 $installer = New-Object -ComObject WindowsInstaller.Installer
 
 Add-Type -TypeDefinition @'
@@ -93,7 +111,12 @@ function Get-Owner {
     if ((Test-Path "HKCU:\$key\Inno") -or (Test-Path "HKCU:\$arp")) { throw 'Conflicting user registration' }
     if (Test-Path $app) { Assert-Plain $app }
     $ids = @([MigrationOwner]::Find($family) | Where-Object { $_ })
-    $folder = Get-ItemPropertyValue "HKLM:\$key" InstallFolder -ErrorAction SilentlyContinue
+    $registration = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($key)
+    $folder = $null
+    if ($registration) {
+        try { $folder = $registration.GetValue('InstallFolder',$null) }
+        finally { $registration.Dispose() }
+    }
     $inno = Test-Path "HKLM:\$key\Inno"
     if ($inno -ne (Test-Path "HKLM:\$arp") -or $ids.Count -gt 1 -or
         ($inno -and ($ids.Count -or $folder)) -or ([bool]$folder -ne ($ids.Count -eq 1))) { throw 'Ambiguous registration' }
@@ -166,6 +189,7 @@ function Invoke-Bridge([string]$Mode) {
 function Resolve-Transaction([string]$Phase) {
     Assert-Settings
     $owner = Get-Owner
+    if ($owner -eq 'inno' -and $Phase -eq 'failed') { throw 'Registration present after failed Setup' }
     if ($owner -eq 'inno' -and $Phase -eq 'installing') {
         Assert-Installed inno
         if (Test-Path $marker) {
@@ -184,7 +208,7 @@ function Resolve-Transaction([string]$Phase) {
     if ($owner -ne 'none' -or (Get-Shortcut)) { throw 'Unsafe rollback state' }
     Assert-Package $cache $plan.msi $plan.legacy
     if (Test-Path $app) {
-        if ($Phase -ne 'installing' -or (Test-Path $partial)) { throw 'Unowned installation directory' }
+        if ($Phase -notin 'installing','failed' -or (Test-Path $partial)) { throw 'Unowned installation directory' }
         Assert-Partial
         [IO.Directory]::Move($app,$partial)
     }
@@ -275,7 +299,7 @@ try {
         Assert-Plain $journal
         $saved = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
         if ($saved.attempt -cne $Attempt -or $saved.manifest -ne $ManifestHash -or $saved.shortcut -isnot [bool] -or
-            $saved.phase -cnotin 'detaching','installing','restoring','complete','restored') { throw 'Invalid journal' }
+            $saved.phase -cnotin 'detaching','installing','failed','restoring','complete','restored') { throw 'Invalid journal' }
         $shortcut = $saved.shortcut
         $profileHash = $saved.settings
         if ($saved.phase -in 'complete','restored') {
@@ -304,11 +328,11 @@ try {
         Assert-Package $setup $plan.setup $plan.successor
         $job = Start-Process $setup -ArgumentList $options -Wait -PassThru
         $result = $job.ExitCode
+        if ($result -ne 0) { Save-State 'failed' }
         Write-Host "TRACE Setup exit $($job.ExitCode)"
     } finally {
         Assert-Idle
         $phase = (Get-Content $journal -Raw | ConvertFrom-Json).phase
-        if ($phase -eq 'installing' -and $result -ne 0 -and (Get-Owner) -eq 'inno') { throw 'Unexpected registration after failed install' }
         Resolve-Transaction $phase
     }
     if ((Get-Content $journal -Raw | ConvertFrom-Json).phase -eq 'restored') { exit 10 }

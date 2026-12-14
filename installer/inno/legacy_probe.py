@@ -75,12 +75,17 @@ namespace PRODUCT {
     SIMULATED
     internal static class Probe {
         public static int Main(string[] args) {
-            if (args.Length != 3) return 1;
+            if (args.Length != 5) return 1;
             // Real pinned MSI, test legacy MSI, same build with only a trusted successor signature.
             if (Published.Check(args[0]) != null) return 2;
             if (Published.Check(args[1]) == null || Published.Check(args[2]) == null) return 3;
             if (Fixture.Check(args[1]) != null) return 4;
             if (!Fixture.RefusesTrustedSuccessor(args[2]) || Fixture.Check(args[0]) == null) return 5;
+            if (!DefaultReader.Accept(args[0]) || DefaultReader.Accept(args[2])) return 6;
+            if (!Bridge.Accept(args[1]) || !Bridge.Accept(args[2])) return 7;
+            if (OtherProduct.Accept(args[2]) || UntrustedReader.Accept(args[1])) return 8;
+            if (!Bridge.Accept(args[3]) || OtherProduct.Accept(args[3])) return 9;
+            if (Bridge.Accept(args[4])) return 10;
             return 0;
         }
     }
@@ -90,12 +95,54 @@ namespace PRODUCT {
     ).replace("SIMULATED", template.replace("CLASSNAME", "Fixture").replace("SIGNER", pin.replace(PIN, fixture_pin)))
 
 
-def generate(product, directory, fixture_pin):
+def rotation(product, legacy_pin, successor, untrusted):
+    """Compile the real current methods in the empty, enrolled and wrong-product configurations."""
+    if not all(re.fullmatch("[0-9A-F]{64}", pin) for pin in (successor, untrusted)) or successor == untrusted:
+        raise ValueError("Distinct test signer hashes required")
+    if not re.fullmatch("[0-9A-F]{40}", legacy_pin) or legacy_pin == PIN:
+        raise ValueError("Expected disposable legacy identity")
+    current = Path("src/Updater.cs").read_text(encoding="utf-8-sig")
+    policy = Path("src/ReleasePolicy.cs").read_text(encoding="utf-8-sig")
+    other = "DIIISPL" if product == "MagicKeys" else "MagicKeys"
+    start = current.index("static string SignatureProblem(")
+    methods = current[start:current.index("internal static void Forget(", start)]
+    extra = ""
+    if product == "MagicKeys":
+        extra = re.search(r"private const int CheckFailed = [^;]+;", current).group()
+    # Do not let a production pin or an external argument select the fixture policy.
+    for name in (product, other):
+        marker = name + 'Successor = ""'
+        if policy.count(marker) != 1:
+            raise ValueError("Review the enrollment fixture before activating a real pin")
+    configured = policy.replace(product + 'Successor = ""', product + 'Successor = "' + successor + '"')
+    wrong = policy.replace(product + 'Successor = ""', product + 'Successor = "' + untrusted + '"')
+    def variant(source, namespace):
+        return source.replace("namespace WindowsDelivery", "namespace " + namespace)
+    def reader(name, ns, repo, pin):
+        return ('internal static class ' + name + ' { const string Repo="' + repo +
+                '"; const string SignerThumbprint="' + pin + '"; ' + extra +
+                ' public static bool Accept(string path) { return SignatureProblem(path) == null; } ' +
+                methods.replace("WindowsDelivery.", ns + ".") + '}')
+    return (variant(configured, "Enrolled"),
+            variant(wrong, "Untrusted"),
+            'namespace ' + product + ' { using System; using System.Runtime.InteropServices; ' +
+            'using System.Security.Cryptography.X509Certificates; ' +
+            reader("DefaultReader", "WindowsDelivery", product, PIN) +
+            reader("Bridge", "Enrolled", product, legacy_pin) +
+            reader("OtherProduct", "Enrolled", other, legacy_pin) +
+            reader("UntrustedReader", "Untrusted", product, PIN) + '}')
+
+
+def generate(product, directory, fixture_pin, successor, untrusted):
     for tag, commit, sha, filename, checksum in RELEASES[product]:
         root = directory / tag
         root.mkdir()
         code = source(commit, "Updater", sha)
         native = source(commit, "Native", NATIVE[product])
+        # Each policy variant needs its own compilation unit for its using directives.
+        variants = rotation(product, fixture_pin, successor, untrusted)
+        for unit_name, variant_source in zip(("Enrolled.cs", "Untrusted.cs", "Rotation.cs"), variants):
+            (root / unit_name).write_text(variant_source, encoding="utf-8")
         (root / "Native.cs").write_text(native, encoding="utf-8")
         (root / "Probe.cs").write_text(harness(product, code, fixture_pin), encoding="utf-8")
         url = f"https://github.com/rstrlnkv/{product}/releases/download/{tag}/{filename}"
@@ -112,5 +159,7 @@ if __name__ == "__main__":
     parser.add_argument("product", choices=RELEASES)
     parser.add_argument("work", type=Path)
     parser.add_argument("pin")
+    parser.add_argument("successor")
+    parser.add_argument("untrusted")
     args = parser.parse_args()
-    generate(args.product, args.work, args.pin)
+    generate(args.product, args.work, args.pin, args.successor, args.untrusted)

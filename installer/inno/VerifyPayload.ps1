@@ -5,13 +5,22 @@ param(
     [Parameter(Mandatory)][string]$Payload
 )
 $ErrorActionPreference = 'Stop'
+$successors = @{ MagicKeys = ''; DIIISPL = '' }
+$successor = $successors[$Product]
 $record = Get-Content -Raw -LiteralPath $Plan | ConvertFrom-Json
 $exe = Join-Path $Payload "$Product.exe"
 foreach ($path in @($exe, (Join-Path $Payload 'DIIISPL.ExplorerTAP.dll'))) {
     if ($path -ne $exe -and !($Product -eq 'DIIISPL' -and $record.channel -ceq 'DEV')) { continue }
     $signature = Get-AuthenticodeSignature -LiteralPath $path
-    if ($signature.Status -ne 'Valid' -or
-        $signature.SignerCertificate.Thumbprint -ne '103850469089DEECC19D0DD6CE1D4DD3307601FA') {
+    $matchesPin = $signature.SignerCertificate.Thumbprint -eq '103850469089DEECC19D0DD6CE1D4DD3307601FA'
+    if ($successor) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $actual = [BitConverter]::ToString($sha.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '')
+            $matchesPin = $successor -ceq $actual
+        } finally { $sha.Dispose() }
+    }
+    if ($signature.Status -ne 'Valid' -or !$matchesPin) {
         throw 'Require the trusted product signer and successful Authenticode validation.'
     }
 }

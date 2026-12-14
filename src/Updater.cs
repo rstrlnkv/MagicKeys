@@ -371,7 +371,9 @@ namespace MagicKeys
             // мало, и это не мелочь: сертификат читается прямо из файла, поэтому в файл,
             // к которому дописали чужое, он придёт всё тот же — проверка отвечала бы
             // «подписан тем самым» про пакет, собранный кем угодно.
-            int verdict = Verify(path);
+            bool successor;
+            int verdict = Verify(path, out successor);
+            if (successor && verdict == 0) return null;
 
             // Самоподписанный корень на чужой машине не установлен, и WinVerifyTrust честно
             // об этом говорит. Для нас это не отказ: доверие мы берём не из цепочки,
@@ -404,8 +406,9 @@ namespace MagicKeys
         }
 
         /// <summary>Что скажет система о подписи файла. 0 — всё в порядке.</summary>
-        private static int Verify(string path)
+        private static int Verify(string path, out bool successor)
         {
+            successor = false;
             var file = new Native.WINTRUST_FILE_INFO();
             file.cbStruct = (uint)Marshal.SizeOf(typeof(Native.WINTRUST_FILE_INFO));
             file.pcwszFilePath = path;
@@ -436,6 +439,7 @@ namespace MagicKeys
 
                 // Закрыть состояние обязательно, иначе течёт память провайдера.
                 data = (Native.WINTRUST_DATA)Marshal.PtrToStructure(dataPtr, typeof(Native.WINTRUST_DATA));
+                successor = WindowsDelivery.ReleasePolicy.TrustedSuccessor(Repo, result, data.hWVTStateData);
                 data.dwStateAction = Native.WTD_STATEACTION_CLOSE;
                 Marshal.StructureToPtr(data, dataPtr, true);
                 Native.WinVerifyTrust(IntPtr.Zero, ref action, dataPtr);

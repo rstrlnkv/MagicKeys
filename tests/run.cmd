@@ -35,6 +35,8 @@ if /i "%~1"=="--updater-only" (
 )
 
 "%NETDIR%\csc.exe" /nologo /target:exe /platform:anycpu /codepage:65001 /define:MAGICKEYS_TESTS /main:MagicKeys.WindowTests ^
+  /resource:"%ROOT%\CHANGELOG.ru.md",changelog ^
+  /resource:"%SRC%\Changelog.dev.ru.md",changelog.dev.ru ^
   /out:"%ROOT%\MagicKeys.WindowTests.exe" %REFS% %CODE% "%~dp0WindowTests.cs"
 if errorlevel 1 exit /b 1
 

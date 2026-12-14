@@ -42,6 +42,13 @@ ru.Legacy=Обнаружена установка MSI. Обновите прог
 [Tasks]
 Name: "shortcut"; Description: "{cm:Shortcut}"
 
+#ifdef MigrationLab
+; The marker reserves the directory before Inno records ownership.
+; Remove only the empty application folder at uninstall.
+[Dirs]
+Name: "{app}"; Flags: uninsalwaysuninstall
+#endif
+
 [Files]
 Source: "payload\{#Product}.exe"; DestDir: "{app}"; Flags: replacesameversion
 Source: "payload\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion

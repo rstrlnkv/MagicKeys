@@ -117,6 +117,7 @@ function Get-Owner {
         try { $folder = $registration.GetValue('InstallFolder',$null) }
         finally { $registration.Dispose() }
     }
+    if ($null -ne $folder -and ($folder -isnot [string] -or !$folder)) { throw 'Malformed installation folder' }
     $inno = Test-Path "HKLM:\$key\Inno"
     if ($inno -ne (Test-Path "HKLM:\$arp") -or $ids.Count -gt 1 -or
         ($inno -and ($ids.Count -or $folder)) -or ([bool]$folder -ne ($ids.Count -eq 1))) { throw 'Ambiguous registration' }

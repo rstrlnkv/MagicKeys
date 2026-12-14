@@ -189,6 +189,7 @@ namespace MagicKeys
             };
 
             BuildTray();
+            StartUpdates();
             WatchForSecondInstance();
             Diag.Log("запуск завершён; перехват " + (_engine.Running ? "установлен" : "НЕ установлен"));
 
@@ -198,6 +199,32 @@ namespace MagicKeys
         }
 
         // ------------------------------------------------------------------
+
+        internal static WindowsDelivery.UpdateSession<Updater.Release> Updates;
+
+        private void StartUpdates()
+        {
+            Updates = new WindowsDelivery.UpdateSession<Updater.Release>(
+                Updater.Check, Updater.Download, Updater.Forget, r => r.Tag + "|" + r.FileUrl,
+                action => Dispatcher.BeginInvoke(action));
+            Updates.Checked += delegate(DateTime time) { _settings.Checked = time; _settings.Save(); };
+            Updates.Notify += release => _tray.ShowBalloonTip(5000, "MagicKeys",
+                "Доступно обновление " + release.Tag + ". Откройте «О программе».", Forms.ToolTipIcon.Info);
+            ConfigureUpdates(_settings);
+            _recheck = new System.Windows.Threading.DispatcherTimer();
+            _recheck.Interval = TimeSpan.FromMinutes(1);
+            _recheck.Tick += delegate { Updates.Poll(); };
+            _recheck.Start();
+            Updates.Poll();
+        }
+
+        private DispatcherTimer _recheck;
+
+        internal static void ConfigureUpdates(Settings settings)
+        {
+            Updates.Configure(settings.UpdateChannel, settings.UpdateChannel == Settings.ChannelDev,
+                              settings.AutoCheck, settings.AutoDownload, settings.Checked);
+        }
 
         private void BuildTray()
         {

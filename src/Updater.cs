@@ -230,8 +230,8 @@ namespace MagicKeys
                         if (!String.Equals(name, expectedAsset, StringComparison.Ordinal)) continue;
                         string address = Text(asset, "browser_download_url");
                         Uri url;
-                        if (!Uri.TryCreate(address, UriKind.Absolute, out url) || url.Scheme != Uri.UriSchemeHttps)
-                            continue;
+                        if (!Uri.TryCreate(address, UriKind.Absolute, out url) ||
+                            !WindowsDelivery.Transfer.Source(url, Owner, Repo, tag, name)) continue;
                         r.FileName = name;
                         r.FileUrl = address;
                         break;
@@ -246,7 +246,7 @@ namespace MagicKeys
         /// Забрать установщик во временную папку и убедиться, что он подписан нашим
         /// сертификатом. Возвращает путь к файлу или null с объяснением.
         /// </summary>
-        public static string Download(Release release, out string error)
+        internal static string Download(Release release, WindowsDelivery.Transfer transfer, out string error)
         {
             error = null;
             if (release == null || String.IsNullOrEmpty(release.FileUrl))
@@ -258,37 +258,18 @@ namespace MagicKeys
             string path = null;
             try
             {
-                // Прежнюю хватку отпускаем первой строкой. Успешная загрузка держит файл
-                // открытым до самого запуска msiexec — и если запустить его не вышло,
-                // кнопка «Обновить» остаётся живой. Второе нажатие открывало тот же путь
-                // на запись, натыкалось на собственную хватку, и человек читал
-                // «проверьте место на диске» — имя не той беды.
                 Unhold();
-
-                string dir = Path.Combine(Path.GetTempPath(), "MagicKeys-update");
+                string dir = Path.Combine(Path.GetTempPath(), Repo + "-update");
                 Directory.CreateDirectory(dir);
-
-                // Прошлые пакеты убираем здесь, а не после установки: там файл ещё читает
-                // msiexec. Иначе они копились бы за каждое обновление. Последний всё равно
-                // переживёт и удаление программы: папка эта во временных, и убирает её
-                // Windows своей уборкой — установщик туда не дотягивается, он ставит
-                // на всю машину и о временной папке этого пользователя ничего не знает.
-                try
+                // Never overwrite a pre-existing path or accept a remote file name.
+                // Only clean previous files using this application's random name format.
+                foreach (string old in Directory.GetFiles(dir, "stage-*.msi"))
                 {
-                    foreach (string old in Directory.GetFiles(dir, "*.msi"))
+                    Guid id;
+                    if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(old).Substring(6), "N", out id))
                         try { File.Delete(old); } catch { }
                 }
-                catch { }
-
-                // Только имя файла и ничего больше. Имя приходит с сервера, а Path.Combine
-                // при корневом втором аргументе выбрасывает первый целиком: «C:\…\что.msi»
-                // или «..\..\что.msi» увели бы запись из временной папки куда угодно —
-                // и запись идёт до проверки подписи.
-                path = Path.Combine(dir, Path.GetFileName(release.FileName));
-
-                // Адрес приходит из ответа GitHub, и схему в нём никто не обещал. Подпись
-                // всё равно не пропустит чужое, но качать по file:// с сетевой шары или
-                // открытым текстом по http — не то, чего мы просили.
+                path = Path.Combine(dir, "stage-" + Guid.NewGuid().ToString("N") + ".msi");
                 Uri url;
                 if (!Uri.TryCreate(release.FileUrl, UriKind.Absolute, out url) ||
                     url.Scheme != Uri.UriSchemeHttps)
@@ -297,7 +278,8 @@ namespace MagicKeys
                     return null;
                 }
 
-                if (!Grab(url, path, out error)) { Forget(path); return null; }
+                Prepare();
+                transfer.Fetch(url, path, Owner, Repo, release.Tag, release.FileName);
 
                 // Держим до самого запуска: с этой секунды подменить файл нельзя.
                 if (!Hold(path))
@@ -317,6 +299,11 @@ namespace MagicKeys
                 }
                 return path;
             }
+            catch (OperationCanceledException)
+            {
+                Forget(path);
+                return null;
+            }
             catch (WebException)
             {
                 Forget(path);
@@ -327,8 +314,6 @@ namespace MagicKeys
             {
                 // Системное сообщение здесь не помогает: его читают в окне, и сделать
                 // с ним нечего. Говорим о деле — что не получилось и куда смотреть.
-                // А подробность оставляем в журнале: сюда доходит то, чему Grab имени
-                // не нашла.
                 Diag.Log("обновление: загрузка сорвалась", e);
                 Forget(path);
                 error = "не удалось скачать установщик";
@@ -476,7 +461,7 @@ namespace MagicKeys
             }
         }
 
-        private static void Forget(string path)
+        internal static void Forget(string path)
         {
             Unhold();
             try { if (path != null && File.Exists(path)) File.Delete(path); }
@@ -527,7 +512,7 @@ namespace MagicKeys
             try
             {
                 // Recheck the still-held payload immediately before Windows takes over.
-                if (release == null || _held == null || _held.Name != msiPath ||
+                if (release == null || !WindowsDelivery.Transfer.MatchesLock(_held, msiPath) ||
                     !WindowsDelivery.ReleasePolicy.AllowsMsi(release.Tag, release.Channel != BuildChannel.Stable,
                                                              channel == Settings.ChannelDev, true) ||
                     SignatureProblem(msiPath) != null || !CheckPackage(msiPath, Current, release.Version))
@@ -564,104 +549,11 @@ namespace MagicKeys
 
         // ------------------------------------------------------------------ мелочи
 
-        private const long MaxInstaller = 200L * 1024 * 1024;
-
         /// <summary>
         /// «Проверка сорвалась» — не вердикт Windows, а наш собственный. Взят из
         /// свободного участка кодов, чтобы не спутаться ни с одним настоящим.
         /// </summary>
         private const int CheckFailed = unchecked((int)0x8A150001);
-
-        /// <summary>
-        /// Забрать файл по ссылке. Своими руками, а не WebClient, ради трёх вещей:
-        /// каждый переход проверяется на https (WebClient молча уходит с https на http),
-        /// у ожидания есть срок (иначе «Скачиваю…» висит до пяти минут молча),
-        /// и у размера есть потолок (сервер отвечает не тем, чем обещал, чаще, чем кажется).
-        /// </summary>
-        private static bool Grab(Uri url, string path, out string error)
-        {
-            error = null;
-            Prepare();
-            Uri at = url;
-            for (int hop = 0; hop < 5; hop++)
-            {
-                if (at.Scheme != Uri.UriSchemeHttps)
-                {
-                    error = "загрузка увела с защищённого соединения";
-                    return false;
-                }
-                var request = (HttpWebRequest)WebRequest.Create(at);
-                request.UserAgent = Repo;
-                request.AllowAutoRedirect = false;
-                request.Timeout = 15000;
-                request.ReadWriteTimeout = 60000;
-                using (var response = (HttpWebResponse)request.GetResponse())
-                {
-                    int code = (int)response.StatusCode;
-                    if (code >= 300 && code < 400)
-                    {
-                        string next = response.Headers["Location"];
-                        if (String.IsNullOrEmpty(next) ||
-                            !Uri.TryCreate(at, next, out at)) { error = "сервер отправил в никуда"; return false; }
-                        continue;
-                    }
-                    if (response.ContentLength > MaxInstaller)
-                    {
-                        error = "установщик неправдоподобно велик";
-                        return false;
-                    }
-
-                    long total = 0;
-                    var buffer = new byte[64 * 1024];
-                    using (Stream from = response.GetResponseStream())
-                    using (var to = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
-                    {
-                        // Читаем и пишем по отдельности: беда у них разная, и назвать её
-                        // надо своим именем. Обрыв связи посреди тела ответа — самая
-                        // частая из них, а человек читал «проверьте место на диске»
-                        // и шёл чистить диск, где свободны сотни гигабайт.
-                        while (true)
-                        {
-                            int read;
-                            try { read = from.Read(buffer, 0, buffer.Length); }
-                            catch (Exception e)
-                            {
-                                Diag.Log("обновление: связь оборвалась посреди загрузки", e);
-                                error = "связь оборвалась посреди загрузки";
-                                return false;
-                            }
-                            if (read <= 0) break;
-
-                            total += read;
-                            if (total > MaxInstaller) { error = "установщик неправдоподобно велик"; return false; }
-
-                            try { to.Write(buffer, 0, read); }
-                            catch (Exception e)
-                            {
-                                Diag.Log("обновление: не удалось записать установщик", e);
-                                error = "не удалось сохранить установщик — проверьте место на диске";
-                                return false;
-                            }
-                        }
-                    }
-
-                    // Дочитали до конца — но того ли размера, что обещали? Оборванная
-                    // загрузка без исключения доходит сюда молча, а дальше её ловит
-                    // проверка подписи и называет «файл изменён после подписания»:
-                    // человек читает про подделку пакета там, где кончилась связь.
-                    if (response.ContentLength > 0 && total != response.ContentLength)
-                    {
-                        Diag.Log("обновление: скачано " + total + " из " + response.ContentLength);
-                        error = "связь оборвалась: скачано " + (total / 1024) + " КБ из "
-                              + (response.ContentLength / 1024) + " КБ";
-                        return false;
-                    }
-                    return true;
-                }
-            }
-            error = "сервер водит по кругу";
-            return false;
-        }
 
         private static string Fetch(string url)
         {
@@ -669,10 +561,15 @@ namespace MagicKeys
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.UserAgent = Repo;                    // GitHub отвечает 403 без него
             request.Accept = "application/vnd.github+json";
+            request.AllowAutoRedirect = false;
             request.Timeout = 15000;
-            using (var response = request.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream()))
-                return reader.ReadToEnd();
+            request.ReadWriteTimeout = 15000;
+            using (var response = (HttpWebResponse)request.GetResponse())
+            {
+                if (response.StatusCode != HttpStatusCode.OK) throw new WebException();
+                using (var reader = new StreamReader(response.GetResponseStream()))
+                    return reader.ReadToEnd();
+            }
         }
 
         /// <summary>

@@ -10,8 +10,10 @@
   },
   "Updater/Windows": {
     "sha256": {
-      "src/ReleasePolicy.cs": "705d7801c681990efda1dd4f4f144849be5c6ea3030b372c9451ce8401483b0c"
+      "src/ReleasePolicy.cs": "705d7801c681990efda1dd4f4f144849be5c6ea3030b372c9451ce8401483b0c",
+      "src/UpdateSession.cs": "1a96884b7a11e6484392d363a4381cc6900ffb2d3f651c2e26aa7f63bda40761",
+      "tests/DeliveryTests.cs": "d3ba8476a50c5c18c87f3fae03ed98326dc636364f767fd2f840747fad993fba"
     },
-    "version": "0.1.0"
+    "version": "0.2.0"
   }
 }

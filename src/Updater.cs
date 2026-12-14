@@ -230,8 +230,8 @@ namespace MagicKeys
                         if (!String.Equals(name, expectedAsset, StringComparison.Ordinal)) continue;
                         string address = Text(asset, "browser_download_url");
                         Uri url;
-                        if (!Uri.TryCreate(address, UriKind.Absolute, out url) || url.Scheme != Uri.UriSchemeHttps)
-                            continue;
+                        if (!Uri.TryCreate(address, UriKind.Absolute, out url) ||
+                            !WindowsDelivery.Transfer.Source(url, Owner, Repo, tag, name)) continue;
                         r.FileName = name;
                         r.FileUrl = address;
                         break;

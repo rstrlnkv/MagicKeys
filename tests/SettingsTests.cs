@@ -126,13 +126,23 @@ namespace MagicKeys
                   "accepted malformed tag");
             const string mixedAssets = @"[{""tag_name"":""v0.2.4-alpha.2"",""prerelease"":true,""draft"":false,""assets"":[
                 {""name"":""DIIISPL-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/foreign.msi""},
-                {""name"":""MagicKeys-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/magickeys.msi""}]}]";
+                {""name"":""MagicKeys-0.2.4-x64.msi"",""browser_download_url"":""https://example.test/magickeys.msi""},
+                {""name"":""MagicKeys-0.2.4-x64.msi"",""browser_download_url"":""https://github.com/rstrlnkv/MagicKeys/releases/download/v0.2.4-alpha.2/MagicKeys-0.2.4-x64.msi""}]}]";
             var mixed = new System.Web.Script.Serialization.JavaScriptSerializer()
                 .Deserialize<List<Dictionary<string, object>>>(mixedAssets);
             var selected = Updater.SelectRelease(mixed, Settings.ChannelDev);
             Check("A foreign MSI listed first cannot shadow the matching MagicKeys MSI",
                   selected != null && selected.FileName == "MagicKeys-0.2.4-x64.msi" &&
-                  selected.FileUrl == "https://example.test/magickeys.msi", "wrong asset");
+                  selected.FileUrl == "https://github.com/rstrlnkv/MagicKeys/releases/download/v0.2.4-alpha.2/MagicKeys-0.2.4-x64.msi",
+                  "wrong asset");
+
+            const string newer = "https://github.com/rstrlnkv/MagicKeys/releases/download/v0.2.5/MagicKeys-0.2.5-x64.msi";
+            foreach (string broken in new[] { newer.Replace("/MagicKeys/", "/Other/"), newer.Replace("/v0.2.5/", "/v0.2.4/"),
+                newer.Replace("-x64.msi", "-arm64.msi"), newer.Replace("github.com", "example.invalid") })
+            {
+                var fallback = Updater.SelectRelease(new[] { UpdateItem("v0.2.5", false, broken), stable }, Settings.ChannelStable);
+                Check("An unusable URL cannot hide the previous release", fallback != null && fallback.Tag == "v0.2.4", broken);
+            }
 
             var wrongVersion = UpdateItem("v0.2.5", false, name: "MagicKeys-0.2.4-x64.msi");
             Check("An MSI for a different version is skipped",
@@ -232,14 +242,16 @@ namespace MagicKeys
                   "ambiguous result");
         }
 
-        static Dictionary<string, object> UpdateItem(string tag, bool early, string url = "https://example.test/MagicKeys.msi", string name = null)
+        static Dictionary<string, object> UpdateItem(string tag, bool early, string url = null, string name = null)
         {
+            name = name ?? ("MagicKeys-" + tag.TrimStart('v').Split('-')[0] + "-x64.msi");
+            url = url ?? ("https://github.com/rstrlnkv/MagicKeys/releases/download/" + tag + "/" + name);
             return new Dictionary<string, object>
             {
                 { "tag_name", tag }, { "prerelease", early }, { "draft", false },
                 { "assets", new System.Collections.ArrayList
                     {
-                        new Dictionary<string, object> { { "name", name ?? ("MagicKeys-" + tag.TrimStart('v').Split('-')[0] + "-x64.msi") }, { "browser_download_url", url } }
+                        new Dictionary<string, object> { { "name", name }, { "browser_download_url", url } }
                     }
                 }
             };

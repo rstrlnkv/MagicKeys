@@ -234,7 +234,7 @@ namespace WindowsDelivery
         internal void Installed(string error)
         {
             Installing = false;
-            Error = error;
+            Error = String.IsNullOrEmpty(error) ? null : error;
             Launched = error == null;
             if (Launched) ClearOffer();
             Changed();
@@ -377,19 +377,18 @@ namespace WindowsDelivery
 namespace WindowsDelivery
 {
     using System.Diagnostics;
+    using System.IO.Pipes;
     using System.Reflection;
     using System.Security.Cryptography;
 
-    // Run the same managed image outside INSTALLFOLDER. The only command-line
-    // option is a mode switch. A private pipe carries the already verified file.
+    // Run the same managed image outside INSTALLFOLDER. The command line
+    // contains only a switch and a random pipe name. A private pipe carries the already verified file.
     internal static class MsiHandoff
     {
         internal const string Switch = "--finish-msi";
 
-        [DllImport("kernel32.dll")]
-        private static extern IntPtr GetStdHandle(int id);
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out int pid);
+        private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out int pid);
 
         private static string Digest(Stream input)
         {
@@ -414,35 +413,46 @@ namespace WindowsDelivery
             return Path.Combine(Path.GetTempPath(), product + "-update", "stage-" + id.ToString("N") + ".msi");
         }
 
-        // Called on the transfer worker. The UI stays open until the child
-        // has locked the same bytes and the dispatcher authorizes shutdown.
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out int pid);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateDirectory(string path, IntPtr security);
+
+        // Only a new directory can host this copy. A previous attempt must
+        // never supply a configuration file or a library to the runtime.
         internal static bool Prepare(string product, FileStream held, Func<bool> approve)
         {
             string id = FileId(product, held.Name);
             string hash = Digest(held);
-            string key;
-            using (var source = File.OpenRead(Image)) key = Digest(source).Replace('/', '_').Replace('+', '-');
-            string dir = Path.Combine(Path.GetTempPath(), product + "-update", key);
-            Directory.CreateDirectory(dir);
+            string nonce = Guid.NewGuid().ToString("N");
+            string dir = Path.Combine(Path.GetTempPath(), product + "-finish-" + nonce);
+            if (!CreateDirectory(dir, IntPtr.Zero)) throw new IOException("Cannot create worker directory.");
             string helper = Path.Combine(dir, "Finish.exe");
-            // Reuse only a byte-identical image. Never overwrite an existing file.
-            if (!File.Exists(helper)) File.Copy(Image, helper, false);
+            File.Copy(Image, helper, false);
             using (var source = File.OpenRead(Image))
             using (var copy = File.OpenRead(helper))
+            using (var pipe = new NamedPipeServerStream(nonce, PipeDirection.InOut, 1,
+                                                       PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
             {
                 if (Digest(source) != Digest(copy)) throw new InvalidDataException();
-                var start = new ProcessStartInfo(helper, Switch) {
-                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory,
-                    RedirectStandardInput = true, RedirectStandardOutput = true
+                var start = new ProcessStartInfo(helper, Switch + " " + nonce) {
+                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
                 };
                 using (var child = Process.Start(start))
-                using (var writer = child.StandardInput)
                 {
-                    writer.AutoFlush = true;
+                    var connection = pipe.BeginWaitForConnection(null, null);
+                    if (!connection.AsyncWaitHandle.WaitOne(15000)) throw new IOException("Worker did not connect.");
+                    pipe.EndWaitForConnection(connection);
+                    int pid;
+                    if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out pid) || pid != child.Id)
+                        throw new IOException("Unexpected worker.");
+                    var reader = new StreamReader(pipe);
+                    var writer = new StreamWriter(pipe) { AutoFlush = true };
                     writer.WriteLine(id);
                     writer.WriteLine(hash);
-                    var ready = child.StandardOutput.ReadLineAsync();
-                    if (!ready.Wait(30000) || ready.Result != "ready") throw new IOException();
+                    var ready = reader.ReadLineAsync();
+                    if (!ready.Wait(30000) || ready.Result != "ready")
+                        throw new IOException("Worker could not verify the package.");
                     if (!approve()) return false;
                     writer.WriteLine("commit");
                     return true;
@@ -450,41 +460,52 @@ namespace WindowsDelivery
             }
         }
 
-        internal static int Run(string product, Func<string, bool> verify, Func<string, int> install)
+        internal static int Run(string product, string key, Func<string, bool> verify, Func<string, int> install)
         {
             try
             {
-                int pid;
-                if (!GetNamedPipeServerProcessId(GetStdHandle(-11), out pid) || pid <= 0) return 1;
-                using (var parent = Process.GetProcessById(pid))
+                Guid nonce;
+                if (!Guid.TryParseExact(key, "N", out nonce) ||
+                    Image != Path.Combine(Path.GetTempPath(), product + "-finish-" + nonce.ToString("N"), "Finish.exe"))
+                    return 1;
+                using (var pipe = new NamedPipeClientStream(".", key, PipeDirection.InOut, PipeOptions.None,
+                    System.Security.Principal.TokenImpersonationLevel.Identification))
                 {
-                    string original = parent.MainModule.FileName;
-                    if (String.Equals(original, Image, StringComparison.OrdinalIgnoreCase)) return 1;
-                    using (var source = File.OpenRead(original))
-                    using (var copy = File.OpenRead(Image))
-                        if (Digest(source) != Digest(copy)) return 1;
-                    Guid id;
-                    if (!Guid.TryParseExact(Console.ReadLine(), "N", out id)) return 1;
-                    string path = Package(product, id);
-                    using (var locked = File.OpenRead(path))
+                    pipe.Connect(10000);
+                    int pid;
+                    if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid) || pid <= 0) return 1;
+                    using (var parent = Process.GetProcessById(pid))
                     {
-                        if (Digest(locked) != Console.ReadLine() || !verify(path)) return 2;
-                        Console.WriteLine("ready");
-                        Console.Out.Flush();
-                        if (Console.ReadLine() != "commit" || !parent.WaitForExit(60000) || parent.ExitCode != 0) return 3;
-                        int result;
-                        try { result = install(path); }
-                        catch { result = -1; }
-                        if (result != 0 && result != 3010)
+                        // Retain a handle across the ready signal, even for an instant exit.
+                        if (parent.Handle == IntPtr.Zero) return 1;
+                        string original = parent.MainModule.FileName;
+                        if (String.Equals(original, Image, StringComparison.OrdinalIgnoreCase)) return 1;
+                        using (var source = File.OpenRead(original))
+                        using (var copy = File.OpenRead(Image))
+                            if (Digest(source) != Digest(copy)) return 1;
+                        var reader = new StreamReader(pipe);
+                        var writer = new StreamWriter(pipe) { AutoFlush = true };
+                        Guid id;
+                        if (!Guid.TryParseExact(reader.ReadLine(), "N", out id)) return 1;
+                        string path = Package(product, id);
+                        using (var locked = File.OpenRead(path))
                         {
-                            // On cancellation or launch failure, only restart the
-                            // unchanged original client. Never run a replacement here.
-                            using (var source = File.OpenRead(original))
-                            using (var copy = File.OpenRead(Image))
-                                if (Digest(source) == Digest(copy))
-                                    Process.Start(new ProcessStartInfo(original) { UseShellExecute = false });
+                            if (Digest(locked) != reader.ReadLine() || !verify(path)) return 2;
+                            writer.WriteLine("ready");
+                            if (reader.ReadLine() != "commit" || !parent.WaitForExit(60000) || parent.ExitCode != 0) return 3;
+                            int result;
+                            try { result = install(path); }
+                            catch { result = -1; }
+                            if (result != 0 && result != 3010)
+                            {
+                                // Only reopen an unchanged original on cancellation or failure.
+                                using (var source = File.OpenRead(original))
+                                using (var copy = File.OpenRead(Image))
+                                    if (Digest(source) == Digest(copy))
+                                        Process.Start(new ProcessStartInfo(original) { UseShellExecute = false });
+                            }
+                            return result;
                         }
-                        return result;
                     }
                 }
             }

@@ -26,8 +26,8 @@ namespace MagicKeys
         [STAThread]
         public static int Main(string[] args)
         {
-            if (args.Length == 1 && args[0] == WindowsDelivery.MsiHandoff.Switch)
-                return Updater.FinishInstall();
+            if (args.Length == 2 && args[0] == WindowsDelivery.MsiHandoff.Switch)
+                return Updater.FinishInstall(args[1]);
 
             bool created;
             using (var single = new Mutex(true, MutexName, out created))

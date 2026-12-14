@@ -260,19 +260,27 @@ namespace WindowsDelivery
         private static int Handoff(string[] args)
         {
             const string product = "DeliveryTest";
-            string root = Path.Combine(Path.GetTempPath(), product + "-update");
             if (args[0] == MsiHandoff.Switch)
-                return MsiHandoff.Run(product, path => File.ReadAllText(path) == "valid", delegate(string path)
+                return MsiHandoff.Run(product, args[1], path => File.ReadAllText(path) == "valid", delegate(string path)
                 {
                     bool locked = false;
                     try { using (File.OpenWrite(path)) { } } catch (IOException) { locked = true; }
-                    File.WriteAllText(path + ".result", locked ? "locked" : "unlocked");
+                    File.WriteAllText(path + ".tmp", locked ? "locked" : "unlocked");
+                    File.Move(path + ".tmp", path + ".result");
                     return 0;
                 });
             using (var handle = File.OpenRead(args[1]))
             {
+                if (args[0] == "reject")
+                {
+                    try { MsiHandoff.Prepare(product, handle, () => true); }
+                    catch (IOException) { return 0; }
+                    return 7;
+                }
                 bool started = MsiHandoff.Prepare(product, handle, () => args[0] != "cancel");
                 if (started != (args[0] != "cancel")) return 5;
+                if (args[0] == "fail") return 9;
+                if (args[0] == "fast") return 0;
                 System.Threading.Thread.Sleep(400);
                 if (File.Exists(args[1] + ".result")) return 6;
             }
@@ -283,23 +291,27 @@ namespace WindowsDelivery
         {
             string root = Path.Combine(Path.GetTempPath(), "DeliveryTest-update");
             Directory.CreateDirectory(root);
-            foreach (string mode in new[] { "cancel", "approve" })
+            foreach (string mode in new[] { "reject", "cancel", "fail", "fast", "approve" })
             {
                 string file = Path.Combine(root, "stage-" + Guid.NewGuid().ToString("N") + ".msi");
-                File.WriteAllText(file, "valid");
+                File.WriteAllText(file, mode == "reject" ? "invalid" : "valid");
                 try
                 {
                     var start = new System.Diagnostics.ProcessStartInfo(
                         System.Reflection.Assembly.GetEntryAssembly().Location, mode + " \"" + file + "\"");
                     start.UseShellExecute = false;
                     using (var parent = System.Diagnostics.Process.Start(start))
-                        Expect(parent.WaitForExit(40000) && parent.ExitCode == 0, "Handoff parent " + mode);
-                    if (mode == "approve")
+                        Expect(parent.WaitForExit(40000) && parent.ExitCode == (mode == "fail" ? 9 : 0), "Handoff parent " + mode);
+                    if (mode == "approve" || mode == "fast")
                     {
                         for (int i = 0; i < 100 && !File.Exists(file + ".result"); i++) System.Threading.Thread.Sleep(100);
                         Expect(File.ReadAllText(file + ".result") == "locked", "Second lock after exit");
                     }
-                    else Expect(!File.Exists(file + ".result"), "Canceled handoff");
+                    else
+                    {
+                        System.Threading.Thread.Sleep(500);
+                        Expect(!File.Exists(file + ".result"), "Refused handoff " + mode);
+                    }
                 }
                 finally { File.Delete(file); File.Delete(file + ".result"); }
             }

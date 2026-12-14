@@ -535,9 +535,9 @@ namespace MagicKeys
             finally { Unhold(); }
         }
 
-        internal static int FinishInstall()
+        internal static int FinishInstall(string key)
         {
-            return WindowsDelivery.MsiHandoff.Run(Repo, path => SignatureProblem(path) == null,
+            return WindowsDelivery.MsiHandoff.Run(Repo, key, path => SignatureProblem(path) == null,
                 path => WindowsDelivery.MsiHandoff.Install(path, "MAGICKEYSRELAUNCH"));
         }
 

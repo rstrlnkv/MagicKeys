@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace MagicKeys
 {
@@ -44,8 +45,36 @@ namespace MagicKeys
         /// <summary>Выпуски, свежий первым. Пусто — ресурса нет (сборка без чейнджлога).</summary>
         public static List<ChangelogEntry> Read()
         {
-            string text = Raw();
-            return String.IsNullOrEmpty(text) ? new List<ChangelogEntry>() : Parse(text);
+            return ForBuild(Raw("changelog"), Raw("changelog.dev.ru"), BuildInfo.Version, BuildInfo.Channel);
+        }
+
+        // The dated archive omits early releases. Its matching entry wins once that base ships.
+        // Windows Installer advances only the three-part version, never the alpha suffix.
+        internal static List<ChangelogEntry> ForBuild(string archive, string dev, string installed, BuildChannel channel)
+        {
+            var history = Parse(archive ?? "");
+            Version current = BuildInfo.ProductVersion(installed);
+            if (channel != BuildChannel.Dev || current == null || String.IsNullOrEmpty(dev)) return history;
+
+            var covered = new HashSet<Version>();
+            foreach (var entry in history)
+            {
+                Version version = BuildInfo.ProductVersion(entry.Version);
+                if (version != null) covered.Add(version);
+            }
+
+            var result = new List<ChangelogEntry>();
+            foreach (var entry in Parse(dev))
+            {
+                Match tag = Regex.Match(entry.Version, @"\A([0-9]+\.[0-9]+\.[0-9]+)-alpha\.[1-9][0-9]*\z");
+                if (!tag.Success || entry.Date.Length == 0 || entry.Lines.Count == 0) continue;
+                Version version = BuildInfo.ProductVersion(tag.Groups[1].Value);
+                if (version != null && version <= current && covered.Add(version)) result.Add(entry);
+            }
+            result.AddRange(history);
+            result.Sort((a, b) => Comparer<Version>.Default.Compare(
+                Updater.ParseVersion(b.Version), Updater.ParseVersion(a.Version)));
+            return result;
         }
 
         /// <summary>
@@ -106,12 +135,12 @@ namespace MagicKeys
             }
         }
 
-        private static string Raw()
+        private static string Raw(string name)
         {
             try
             {
                 Assembly asm = Assembly.GetExecutingAssembly();
-                using (Stream s = asm.GetManifestResourceStream("changelog"))
+                using (Stream s = asm.GetManifestResourceStream(name))
                 {
                     if (s == null) return null;
                     using (var reader = new StreamReader(s, Encoding.UTF8)) return reader.ReadToEnd();

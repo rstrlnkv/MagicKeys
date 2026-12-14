@@ -1740,6 +1740,39 @@ namespace MagicKeys
             return false;
         }
 
+        static void DevChangelog()
+        {
+            const string history = "## [Unreleased]\n- Pending\n## [0.2.4] - 2026-01-01\n### Fixed\n- Old";
+            const string dev = "## [0.3.1-alpha.1] - 2026-01-03\n### Fixed\n- Latest\n" +
+                "## [0.3.0-alpha.1] - 2026-01-02\n### Added\n- Earlier\n";
+            var all = Changelog.ForBuild(history, dev + dev, "0.3.1", BuildChannel.Dev);
+            Check("Dev history precedes the archive without duplication",
+                  all.Count == 3 && all[0].Version == "0.3.1-alpha.1" && all[1].Version == "0.3.0-alpha.1" &&
+                  all[2].Version == "0.2.4", "missing or repeated Dev history");
+            var earlier = Changelog.ForBuild(history, dev, "0.3.0", BuildChannel.Dev);
+            Check("History uses the installed channel and version",
+                  earlier.Count == 2 && earlier[0].Version == "0.3.0-alpha.1" &&
+                  Changelog.ForBuild(history, dev, "0.3.1", BuildChannel.Stable).Count == 1 &&
+                  Changelog.ForBuild(history, dev, "0.3.1", BuildChannel.Beta).Count == 1 &&
+                  Changelog.ForBuild(history, null, "0.3.1", BuildChannel.Dev).Count == 1,
+                  "future or ineligible entries shown");
+            var merged = Changelog.ForBuild(history.Replace("0.2.4", "0.3.1"), dev, "0.3.1", BuildChannel.Dev);
+            Check("A dated entry takes precedence over its preview",
+                  merged.Count == 2 && merged[0].Version == "0.3.1" && merged[1].Version == "0.3.0-alpha.1",
+                  "published base repeated or out of order");
+            Check("Only the installed alpha matches the current three-part version",
+                  all.FindAll(e => Updater.ParseVersion(e.Version) == new Version(0, 3, 1)).Count == 1 &&
+                  Updater.ParseVersion(all[0].Version) == new Version(0, 3, 1), "wrong current release marker");
+
+            var embedded = Changelog.Read();
+            Check("The build includes the Russian archive", embedded.Exists(e => e.Version == "0.2.4"),
+                  "archive missing from the test binary");
+            if (BuildInfo.Channel == BuildChannel.Dev && BuildInfo.Version == "0.3.1")
+                Check("Dev history is available offline", embedded.Count >= 2 &&
+                      embedded[0].Version == "0.3.1-alpha.1" && embedded[1].Version == "0.3.0-alpha.1" &&
+                      embedded[0].Lines[0].Badge == "FIX", "embedded Dev notes missing");
+        }
+
         /// <summary>
         /// Чейнджлог разбирается и читается человеком.
         ///
@@ -1750,6 +1783,7 @@ namespace MagicKeys
         /// </summary>
         static void ChangelogIsReadable()
         {
+            DevChangelog();
             Console.WriteLine();
             Console.WriteLine("== чейнджлог ==");
 

@@ -261,14 +261,17 @@ namespace WindowsDelivery
         {
             const string product = "DeliveryTest";
             if (args[0] == MsiHandoff.Switch)
-                return MsiHandoff.Run(product, args[1], path => File.ReadAllText(path) == "valid", delegate(string path)
+                return MsiHandoff.Run(product, args[1], path => File.ReadAllText(path) != "invalid", delegate(string path)
                 {
+                    if (File.ReadAllText(path) == "launch-error") throw new IOException("Test launch failure");
                     bool locked = false;
                     try { using (File.OpenWrite(path)) { } } catch (IOException) { locked = true; }
                     File.WriteAllText(path + ".tmp", locked ? "locked" : "unlocked");
                     File.Move(path + ".tmp", path + ".result");
                     return 0;
                 });
+            if (args[0] == "launch-error")
+                Environment.SetEnvironmentVariable("DELIVERY_TEST_RESTART", args[1] + ".result");
             using (var handle = File.OpenRead(args[1]))
             {
                 if (args[0] == "reject")
@@ -291,10 +294,10 @@ namespace WindowsDelivery
         {
             string root = Path.Combine(Path.GetTempPath(), "DeliveryTest-update");
             Directory.CreateDirectory(root);
-            foreach (string mode in new[] { "reject", "cancel", "fail", "fast", "approve" })
+            foreach (string mode in new[] { "reject", "cancel", "fail", "fast", "approve", "launch-error" })
             {
                 string file = Path.Combine(root, "stage-" + Guid.NewGuid().ToString("N") + ".msi");
-                File.WriteAllText(file, mode == "reject" ? "invalid" : "valid");
+                File.WriteAllText(file, mode == "reject" ? "invalid" : mode);
                 try
                 {
                     var start = new System.Diagnostics.ProcessStartInfo(
@@ -302,10 +305,10 @@ namespace WindowsDelivery
                     start.UseShellExecute = false;
                     using (var parent = System.Diagnostics.Process.Start(start))
                         Expect(parent.WaitForExit(40000) && parent.ExitCode == (mode == "fail" ? 9 : 0), "Handoff parent " + mode);
-                    if (mode == "approve" || mode == "fast")
+                    if (mode == "approve" || mode == "fast" || mode == "launch-error")
                     {
                         for (int i = 0; i < 100 && !File.Exists(file + ".result"); i++) System.Threading.Thread.Sleep(100);
-                        Expect(File.ReadAllText(file + ".result") == "locked", "Second lock after exit");
+                        Expect(File.ReadAllText(file + ".result") == (mode == "launch-error" ? "reopened" : "locked"), "Handoff result " + mode);
                     }
                     else
                     {
@@ -319,6 +322,13 @@ namespace WindowsDelivery
 
         public static void Main(string[] args)
         {
+            string restart = Environment.GetEnvironmentVariable("DELIVERY_TEST_RESTART");
+            if (args.Length == 0 && !String.IsNullOrEmpty(restart))
+            {
+                File.WriteAllText(restart + ".tmp", "reopened");
+                File.Move(restart + ".tmp", restart);
+                return;
+            }
             if (args.Length != 0) { Environment.ExitCode = Handoff(args); return; }
             if (Environment.OSVersion.Platform == PlatformID.Win32NT) ExitOrder();
 

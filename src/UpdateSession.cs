@@ -380,6 +380,7 @@ namespace WindowsDelivery
     using System.IO.Pipes;
     using System.Reflection;
     using System.Security.Cryptography;
+    using System.Security.Principal;
 
     // Run the same managed image outside INSTALLFOLDER. The command line
     // contains only a switch and a random pipe name. A private pipe carries the already verified file.
@@ -418,6 +419,44 @@ namespace WindowsDelivery
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool CreateDirectory(string path, IntPtr security);
 
+        // A privileged desktop process must never load its worker from user TEMP.
+        private static string WorkerRoot()
+        {
+            using (var user = WindowsIdentity.GetCurrent())
+            {
+                if (new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator))
+                    return Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            }
+            return Path.GetTempPath();
+        }
+
+        // Retire only prior copies of this exact image. Leave active workers,
+        // unrelated files and linked directories intact.
+        private static void Retire(string root, string product)
+        {
+            string prefix = product + "-finish-";
+            try
+            {
+                string expected;
+                using (var source = File.OpenRead(Image)) expected = Digest(source);
+                foreach (string dir in Directory.GetDirectories(root, prefix + "*"))
+                {
+                    Guid id;
+                    if (!Guid.TryParseExact(Path.GetFileName(dir).Substring(prefix.Length), "N", out id) ||
+                        (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                    string path = Path.Combine(dir, "Finish.exe");
+                    if (!File.Exists(path) || Directory.GetFileSystemEntries(dir).Length != 1 ||
+                        (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+                    using (var file = File.OpenRead(path))
+                        if (Digest(file) != expected) continue;
+                    File.Delete(path);
+                    Directory.Delete(dir, false);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         // Only a new directory can host this copy. A previous attempt must
         // never supply a configuration file or a library to the runtime.
         internal static bool Prepare(string product, FileStream held, Func<bool> approve)
@@ -425,7 +464,10 @@ namespace WindowsDelivery
             string id = FileId(product, held.Name);
             string hash = Digest(held);
             string nonce = Guid.NewGuid().ToString("N");
-            string dir = Path.Combine(Path.GetTempPath(), product + "-finish-" + nonce);
+            string root = WorkerRoot();
+            if (String.IsNullOrEmpty(root) || !Path.IsPathRooted(root)) throw new IOException("Missing worker root.");
+            Retire(root, product);
+            string dir = Path.Combine(root, product + "-finish-" + nonce);
             if (!CreateDirectory(dir, IntPtr.Zero)) throw new IOException("Cannot create worker directory.");
             string helper = Path.Combine(dir, "Finish.exe");
             File.Copy(Image, helper, false);
@@ -435,6 +477,8 @@ namespace WindowsDelivery
                                                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
             {
                 if (Digest(source) != Digest(copy)) throw new InvalidDataException();
+                if (Directory.GetFileSystemEntries(dir).Length != 1 ||
+                    (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
                 var start = new ProcessStartInfo(helper, Switch + " " + nonce) {
                     UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
                 };
@@ -466,7 +510,7 @@ namespace WindowsDelivery
             {
                 Guid nonce;
                 if (!Guid.TryParseExact(key, "N", out nonce) ||
-                    Image != Path.Combine(Path.GetTempPath(), product + "-finish-" + nonce.ToString("N"), "Finish.exe"))
+                    !String.Equals(Image, Path.Combine(WorkerRoot(), product + "-finish-" + nonce.ToString("N"), "Finish.exe"), StringComparison.OrdinalIgnoreCase))
                     return 1;
                 using (var pipe = new NamedPipeClientStream(".", key, PipeDirection.InOut, PipeOptions.None,
                     System.Security.Principal.TokenImpersonationLevel.Identification))

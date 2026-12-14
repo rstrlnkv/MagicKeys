@@ -72,11 +72,14 @@ class Candidate(unittest.TestCase):
 
     def test_migration_marker_and_cleanup_are_lab_only(self):
         source = (c.HERE/'Setup.iss').read_text(encoding='utf-8')
-        for action in ('.migration-id', 'uninsalwaysuninstall', 'CreateDir(SelectedDir)'):
+        for action in ('.migration-id', 'uninsalwaysuninstall', 'RenameFile(Prepared, SelectedDir)'):
             start, tail = source.split(action)
             self.assertGreater(start.rfind('#ifdef MigrationLab'), start.rfind('#endif'))
             self.assertIn('#endif', tail)
         self.assertNotIn('[UninstallDelete]', source)
+        self.assertNotIn('SaveStringToFile', source)
+        self.assertLess(source.index('if String(Ticket) <> Attempt then Exit'),
+                        source.index('RenameFile(Prepared, SelectedDir)'))
 
     def test_reserved_identity(self):
         plan, _ = self.fixture('MagicKeys', 'DEV')

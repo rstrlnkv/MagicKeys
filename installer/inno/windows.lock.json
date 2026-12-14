@@ -1,17 +1,17 @@
 {
   "Installer/Windows": {
     "sha256": {
-      "installer/inno/Migration.ps1": "32d881552fc0558b341444902afa86c0efeca8a450d2b46dfcf14ee9a252a43f",
-      "installer/inno/Setup.iss": "a4bc15051579ad2ede3433ebec3ededf12b5765ca8028faf4e90688deedabaa6",
+      "installer/inno/Migration.ps1": "8234ceeaf26dfb575b1187803b6e49cdfb57b8ffd1d13ebfc36b46fc3a16ee3d",
+      "installer/inno/Setup.iss": "6faa8e4db18c8eb04a955d32c2c47205b44d3d5b8e9ccb96b1f431196111940c",
       "installer/inno/TestMigration.ps1": "9215290c158f197995c22269fb31063eb16b40bb8159278dde51d3cf1804717c",
       "installer/inno/VerifyPayload.ps1": "fe4bc544ae8aa85c9bc69fde4154c8845a1a150a8aedea3ad81104c8ac011bf6",
       "installer/inno/bridge.py": "fcea4647c314711fa67b956a20acd6a613145306b675e930151a589068aec8d3",
       "installer/inno/candidate.py": "99ba2275ce91e6f7c21043df3f1910aace0bcca5c6f6fbb6eb52dd86dbfeac30",
       "installer/inno/legacy_probe.py": "27c155f5c4bd61d93302051e0f817500b8bd2ce5a8fdd68e9c4bcbba4b88988b",
       "installer/inno/test_bridge.py": "8fa902eb96a4b07b73c197779862d4f7235c5bbcca8c6b4e9ab0c992685ce119",
-      "installer/inno/test_candidate.py": "f8e77b7e9db7e0b07a244bc2f3dbb11c641b84db7d83750fa82d3c5f1e884e67"
+      "installer/inno/test_candidate.py": "e6f909b6c1e2a26900186abe9f7c201fba991a7c07fc67ac97ce4938b4f6fffe"
     },
-    "version": "0.4.0"
+    "version": "0.4.1"
   },
   "Updater/Windows": {
     "sha256": {

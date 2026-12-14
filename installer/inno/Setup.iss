@@ -96,6 +96,11 @@ var
   Root, Other: Integer;
   PreviousDir, PreviousVersion, PreviousBuild, PreviousPhase, SelectedDir: String;
   OldVersion, CandidateVersion: Int64;
+#ifdef MigrationLab
+  Attempt, Parent, Prepared: String;
+  Ticket: AnsiString;
+  I: Integer;
+#endif
 begin
   Result := CustomMessage('Blocked');
   try
@@ -142,15 +147,18 @@ begin
     if not RegKeyExists(Root, StateKey) then
     begin
       if not IsAdminInstallMode then Exit;
-      if Length(ExpandConstant('{param:MIGRATIONID|}')) <> 32 then Exit;
-      // Bind only a newly created directory to the disposable transaction.
-      if not CreateDir(SelectedDir) then Exit;
-      if not SaveStringToFile(AddBackslash(SelectedDir) + '.migration-id',
-          ExpandConstant('{param:MIGRATIONID|}'), False) then
-      begin
-        RemoveDir(SelectedDir);
-        Exit;
-      end;
+      Attempt := ExpandConstant('{param:MIGRATIONID|}');
+      if Length(Attempt) <> 32 then Exit;
+      for I := 1 to 32 do
+        if Pos(Attempt[I], '0123456789abcdef') = 0 then Exit;
+      Parent := SelectedDir + '.Migration\' + Attempt;
+      if CompareText(ExpandConstant('{src}'), Parent) <> 0 then Exit;
+      Prepared := Parent + '\prepared';
+      if not LoadStringFromFile(Prepared + '\.migration-id', Ticket) then Exit;
+      if String(Ticket) <> Attempt then Exit;
+      // The controller flushed the ticket before removing the old owner.
+      // Rename never merges with an existing application directory.
+      if not RenameFile(Prepared, SelectedDir) then Exit;
     end;
 #endif
     Result := '';

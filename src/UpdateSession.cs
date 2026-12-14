@@ -373,3 +373,134 @@ namespace WindowsDelivery
         }
     }
 }
+
+namespace WindowsDelivery
+{
+    using System.Diagnostics;
+    using System.Reflection;
+    using System.Security.Cryptography;
+
+    // Run the same managed image outside INSTALLFOLDER. The only command-line
+    // option is a mode switch. A private pipe carries the already verified file.
+    internal static class MsiHandoff
+    {
+        internal const string Switch = "--finish-msi";
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetStdHandle(int id);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out int pid);
+
+        private static string Digest(Stream input)
+        {
+            input.Position = 0;
+            using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(input));
+        }
+
+        private static string Image { get { return Assembly.GetEntryAssembly().Location; } }
+
+        private static string FileId(string product, string path)
+        {
+            string id = Path.GetFileNameWithoutExtension(path);
+            Guid value;
+            if (!id.StartsWith("stage-", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(id.Substring(6), "N", out value) ||
+                path != Package(product, value)) throw new InvalidDataException();
+            return value.ToString("N");
+        }
+
+        private static string Package(string product, Guid id)
+        {
+            return Path.Combine(Path.GetTempPath(), product + "-update", "stage-" + id.ToString("N") + ".msi");
+        }
+
+        // Called on the transfer worker. The UI stays open until the child
+        // has locked the same bytes and the dispatcher authorizes shutdown.
+        internal static bool Prepare(string product, FileStream held, Func<bool> approve)
+        {
+            string id = FileId(product, held.Name);
+            string hash = Digest(held);
+            string key;
+            using (var source = File.OpenRead(Image)) key = Digest(source).Replace('/', '_').Replace('+', '-');
+            string dir = Path.Combine(Path.GetTempPath(), product + "-update", key);
+            Directory.CreateDirectory(dir);
+            string helper = Path.Combine(dir, "Finish.exe");
+            // Reuse only a byte-identical image. Never overwrite an existing file.
+            if (!File.Exists(helper)) File.Copy(Image, helper, false);
+            using (var source = File.OpenRead(Image))
+            using (var copy = File.OpenRead(helper))
+            {
+                if (Digest(source) != Digest(copy)) throw new InvalidDataException();
+                var start = new ProcessStartInfo(helper, Switch) {
+                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory,
+                    RedirectStandardInput = true, RedirectStandardOutput = true
+                };
+                using (var child = Process.Start(start))
+                using (var writer = child.StandardInput)
+                {
+                    writer.AutoFlush = true;
+                    writer.WriteLine(id);
+                    writer.WriteLine(hash);
+                    var ready = child.StandardOutput.ReadLineAsync();
+                    if (!ready.Wait(30000) || ready.Result != "ready") throw new IOException();
+                    if (!approve()) return false;
+                    writer.WriteLine("commit");
+                    return true;
+                }
+            }
+        }
+
+        internal static int Run(string product, Func<string, bool> verify, Func<string, int> install)
+        {
+            try
+            {
+                int pid;
+                if (!GetNamedPipeServerProcessId(GetStdHandle(-11), out pid) || pid <= 0) return 1;
+                using (var parent = Process.GetProcessById(pid))
+                {
+                    string original = parent.MainModule.FileName;
+                    if (String.Equals(original, Image, StringComparison.OrdinalIgnoreCase)) return 1;
+                    using (var source = File.OpenRead(original))
+                    using (var copy = File.OpenRead(Image))
+                        if (Digest(source) != Digest(copy)) return 1;
+                    Guid id;
+                    if (!Guid.TryParseExact(Console.ReadLine(), "N", out id)) return 1;
+                    string path = Package(product, id);
+                    using (var locked = File.OpenRead(path))
+                    {
+                        if (Digest(locked) != Console.ReadLine() || !verify(path)) return 2;
+                        Console.WriteLine("ready");
+                        Console.Out.Flush();
+                        if (Console.ReadLine() != "commit" || !parent.WaitForExit(60000) || parent.ExitCode != 0) return 3;
+                        int result;
+                        try { result = install(path); }
+                        catch { result = -1; }
+                        if (result != 0 && result != 3010)
+                        {
+                            // On cancellation or launch failure, only restart the
+                            // unchanged original client. Never run a replacement here.
+                            using (var source = File.OpenRead(original))
+                            using (var copy = File.OpenRead(Image))
+                                if (Digest(source) == Digest(copy))
+                                    Process.Start(new ProcessStartInfo(original) { UseShellExecute = false });
+                        }
+                        return result;
+                    }
+                }
+            }
+            catch { return 1; }
+        }
+
+        internal static int Install(string path, string relaunch)
+        {
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"));
+            start.Arguments = "/i \"" + path + "\" " + relaunch + "=1 /qb /norestart";
+            start.UseShellExecute = true;
+            using (var installer = Process.Start(start))
+            {
+                installer.WaitForExit();
+                return installer.ExitCode;
+            }
+        }
+    }
+}

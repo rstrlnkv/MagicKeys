@@ -257,8 +257,59 @@ namespace WindowsDelivery
             finally { File.Delete(file); }
         }
 
-        public static void Main()
+        private static int Handoff(string[] args)
         {
+            const string product = "DeliveryTest";
+            string root = Path.Combine(Path.GetTempPath(), product + "-update");
+            if (args[0] == MsiHandoff.Switch)
+                return MsiHandoff.Run(product, path => File.ReadAllText(path) == "valid", delegate(string path)
+                {
+                    bool locked = false;
+                    try { using (File.OpenWrite(path)) { } } catch (IOException) { locked = true; }
+                    File.WriteAllText(path + ".result", locked ? "locked" : "unlocked");
+                    return 0;
+                });
+            using (var handle = File.OpenRead(args[1]))
+            {
+                bool started = MsiHandoff.Prepare(product, handle, () => args[0] != "cancel");
+                if (started != (args[0] != "cancel")) return 5;
+                System.Threading.Thread.Sleep(400);
+                if (File.Exists(args[1] + ".result")) return 6;
+            }
+            return 0;
+        }
+
+        private static void ExitOrder()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "DeliveryTest-update");
+            Directory.CreateDirectory(root);
+            foreach (string mode in new[] { "cancel", "approve" })
+            {
+                string file = Path.Combine(root, "stage-" + Guid.NewGuid().ToString("N") + ".msi");
+                File.WriteAllText(file, "valid");
+                try
+                {
+                    var start = new System.Diagnostics.ProcessStartInfo(
+                        System.Reflection.Assembly.GetEntryAssembly().Location, mode + " \"" + file + "\"");
+                    start.UseShellExecute = false;
+                    using (var parent = System.Diagnostics.Process.Start(start))
+                        Expect(parent.WaitForExit(40000) && parent.ExitCode == 0, "Handoff parent " + mode);
+                    if (mode == "approve")
+                    {
+                        for (int i = 0; i < 100 && !File.Exists(file + ".result"); i++) System.Threading.Thread.Sleep(100);
+                        Expect(File.ReadAllText(file + ".result") == "locked", "Second lock after exit");
+                    }
+                    else Expect(!File.Exists(file + ".result"), "Canceled handoff");
+                }
+                finally { File.Delete(file); File.Delete(file + ".result"); }
+            }
+        }
+
+        public static void Main(string[] args)
+        {
+            if (args.Length != 0) { Environment.ExitCode = Handoff(args); return; }
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) ExitOrder();
+
             Schedule();
             Transfers();
             LateCancellation();

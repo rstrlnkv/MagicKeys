@@ -506,11 +506,7 @@ namespace MagicKeys
 
         // ------------------------------------------------------------------ установка
 
-        /// <summary>
-        /// Запустить установщик и выйти. Дальше работает он: закрывает эту копию,
-        /// заменяет файлы и запускает программу заново.
-        /// </summary>
-        public static bool Install(string msiPath, Release release, string channel, out string error)
+        public static bool Install(string msiPath, Release release, string channel, Func<bool> approve, out string error)
         {
             error = null;
             try
@@ -525,17 +521,10 @@ namespace MagicKeys
                     error = "Не удалось подтвердить обновление. Повторите проверку.";
                     return false;
                 }
-                // Полный путь обязателен. По голому имени ShellExecute ищет и в текущем
-                // каталоге тоже, а он у программы бывает чужим — из «Загрузок», из консоли,
-                // из автозапуска. Подставленный туда msiexec.exe получил бы уже скачанный
-                // и проверенный пакет в аргументах и полное доверие человека.
-                var start = new ProcessStartInfo(
-                    Path.Combine(Environment.SystemDirectory, "msiexec.exe"));
-                // MAGICKEYSRELAUNCH=1 просит установщик поднять программу заново: /qb —
-                // установка без последнего окна, а запуск иначе висел бы на его кнопке.
-                start.Arguments = "/i \"" + msiPath + "\" MAGICKEYSRELAUNCH=1 /qb /norestart";
-                start.UseShellExecute = true;
-                Process.Start(start);
+                if (!WindowsDelivery.MsiHandoff.Prepare(Repo, _held, approve))
+                {
+                    return false;
+                }
                 return true;
             }
             catch
@@ -543,6 +532,13 @@ namespace MagicKeys
                 error = "не удалось запустить установщик — откройте скачанный пакет вручную";
                 return false;
             }
+            finally { Unhold(); }
+        }
+
+        internal static int FinishInstall()
+        {
+            return WindowsDelivery.MsiHandoff.Run(Repo, path => SignatureProblem(path) == null,
+                path => WindowsDelivery.MsiHandoff.Install(path, "MAGICKEYSRELAUNCH"));
         }
 
         public static void OpenPage(string url)

@@ -26,6 +26,9 @@ namespace MagicKeys
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == WindowsDelivery.MsiHandoff.Switch)
+                return Updater.FinishInstall();
+
             bool created;
             using (var single = new Mutex(true, MutexName, out created))
             {
@@ -473,7 +476,7 @@ namespace MagicKeys
         /// <summary>Уходим. С этой секунды фоновым потокам к окну обращаться не к чему.</summary>
         private volatile bool _leaving;
 
-        private void Quit()
+        internal void Quit()
         {
             _leaving = true;
             try { Osd.Teardown(); } catch { }

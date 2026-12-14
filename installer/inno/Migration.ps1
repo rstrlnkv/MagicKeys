@@ -253,7 +253,7 @@ function Assert-Installed([string]$Kind) {
         }
     }
 }
-function Assert-Partial([string]$Path) {
+function Assert-Partial([string]$Path,[switch]$Quarantine) {
     Assert-Plain $Path
     $proof = Join-Path $Path '.migration-id'
     Assert-Plain $proof
@@ -261,7 +261,28 @@ function Assert-Partial([string]$Path) {
     $allowed = @('.migration-id|' + (Get-Digest $proof))
     foreach ($item in $plan.files) { $allowed += "$($item.name)|$($item.hash)" }
     if ($Product -eq 'MagicKeys') { $allowed += 'layouts/' }
-    foreach ($line in (Get-Inventory $Path)) {
+    $entries = @(Get-Inventory $Path)
+    # NTFS may persist the allocated length before any file data. Quarantine
+    # only a completely blank image of the authenticated length at the first
+    # copy boundary. Never count this file as installed or run it.
+    if ($Quarantine -and !($entries -cmatch '^README\.md\|') -and
+        !($entries -cmatch '^(MANUAL\.md|LICENSE\.txt|layouts/)')) {
+        $target = $plan.files | Where-Object { $_.name -ceq "$Product.exe" }
+        $image = Join-Path $Path "$Product.exe"
+        if ($target.PSObject.Properties['size'] -and ($target.size -is [int] -or $target.size -is [long]) -and
+            $target.size -gt 0 -and $target.size -le 64MB -and (Test-Path -LiteralPath $image -PathType Leaf) -and
+            (Get-Item -LiteralPath $image).Length -eq $target.size) {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $blank = [BitConverter]::ToString($sha.ComputeHash([byte[]]::new([int]$target.size))).Replace('-','') }
+            finally { $sha.Dispose() }
+            $zeroEntry = "$Product.exe|$blank"
+            if ($zeroEntry -cin $entries) {
+                $allowed += $zeroEntry
+                Write-Host 'TRACE preserving blank first-copy image in quarantine'
+            }
+        }
+    }
+    foreach ($line in $entries) {
         if ($line -cnotin $allowed -and $line -cnotmatch '^unins000\.(dat|exe|msg)\|[0-9A-F]{64}$') { throw 'Unexpected partial file' }
     }
 }
@@ -301,14 +322,15 @@ function Resolve-Transaction([string]$Phase) {
     if ($owner -notin 'mixed','registered-only','none') { throw 'Unsafe rollback state' }
     if ((Get-Shortcut) -and (!$shortcut -or $owner -eq 'none')) { throw 'Unexpected shortcut' }
     Assert-Package $cache $plan.msi $plan.legacy
+    $canQuarantine = $owner -eq 'none' -and $recoverable
     if (Test-Path $app) {
         if ($Phase -notin 'installing','failed' -or (Test-Path $partial)) { throw 'Unowned installation directory' }
-        Assert-Partial $app
+        Assert-Partial $app -Quarantine:$canQuarantine
         [IO.Directory]::Move($app,$partial)
     }
     # Revalidate quarantined bytes even when resuming after the move. A
     # missing application directory alone never authorizes registered repair.
-    if (Test-Path $partial) { Assert-Partial $partial }
+    if (Test-Path $partial) { Assert-Partial $partial -Quarantine:$canQuarantine }
     elseif ($owner -eq 'registered-only') {
         # A rolled back directory rename can leave the flushed ticket in place.
         Assert-Partial $prepared

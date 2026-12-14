@@ -10,7 +10,7 @@
       "installer/inno/candidate.py": "99ba2275ce91e6f7c21043df3f1910aace0bcca5c6f6fbb6eb52dd86dbfeac30",
       "installer/inno/legacy_probe.py": "27c155f5c4bd61d93302051e0f817500b8bd2ce5a8fdd68e9c4bcbba4b88988b",
       "installer/inno/test_bridge.py": "8fa902eb96a4b07b73c197779862d4f7235c5bbcca8c6b4e9ab0c992685ce119",
-      "installer/inno/test_candidate.py": "2c1599e674fca359df363c57426cc17aa90717e76b00287e8ca8bce3f9b60982"
+      "installer/inno/test_candidate.py": "18d84e1f4703754ec55770fc090df7e7c7579faeb095a5b94bfd757f045a01e8"
     },
     "version": "0.5.0"
   },

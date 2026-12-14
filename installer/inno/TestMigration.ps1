@@ -120,7 +120,15 @@ try {
     $policy = [IO.File]::ReadAllText($verify)
     $pin = '103850469089DEECC19D0DD6CE1D4DD3307601FA'
     if (!$policy.Contains($pin)) { throw 'Unexpected signer policy' }
-    [IO.File]::WriteAllText($testVerify,$policy.Replace($pin,$cert.Thumbprint))
+    function Certificate-Hash($certificate) {
+        $hash = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($hash.ComputeHash($certificate.RawData)).Replace('-', '') }
+        finally { $hash.Dispose() }
+    }
+    $successorPin = Certificate-Hash $cert
+    $marker = "$Product = ''"
+    if (!$policy.Contains($marker)) { throw 'Expected an empty successor pin' }
+    [IO.File]::WriteAllText($testVerify,$policy.Replace($marker,"$Product = '$successorPin'"))
     $rejected = $false
     try { & $testVerify -Product $Product -Plan $plan -Payload $payload }
     catch { if ($_.Exception.Message -notlike '*trusted product signer*') { throw }; $rejected = $true }
@@ -137,7 +145,12 @@ try {
     Sign-Fixture $successor
     Assert-Signed $successor
     Sign-Fixture $msi $oldCert
-    $tags = @(python -B "$PSScriptRoot\legacy_probe.py" $Product $work $oldCert.Thumbprint)
+    # Corrupt only a separate copy of the signed dummy program. Never launch it.
+    $changed = Join-Path $work 'changed.exe'
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    $bytes[1024] = $bytes[1024] -bxor 1
+    [IO.File]::WriteAllBytes($changed, $bytes)
+    $tags = @(python -B "$PSScriptRoot\legacy_probe.py" $Product $work $oldCert.Thumbprint $successorPin (Certificate-Hash $oldCert))
     $expectedTags = if ($Product -eq 'MagicKeys') { 1 } else { 2 }
     if ($LASTEXITCODE -ne 0 -or $tags.Count -ne $expectedTags) { throw 'Historical inputs incomplete' }
     foreach ($tag in $tags) {
@@ -145,13 +158,15 @@ try {
         $reference = @(Get-ChildItem -LiteralPath $case -File -Filter '*.msi')
         if ($reference.Count -ne 1) { throw 'Unexpected historical MSI inventory' }
         $probe = Join-Path $case 'Probe.exe'
-        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /codepage:65001 "/out:$probe" "$case\Native.cs" "$case\Probe.cs"
+        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /codepage:65001 "/out:$probe" "$case\Native.cs" "$case\Probe.cs" `
+            "$case\Rotation.cs" "$case\Enrolled.cs" "$case\Untrusted.cs" "$env:GITHUB_WORKSPACE\src\ReleasePolicy.cs"
         if ($LASTEXITCODE -ne 0) { throw 'Signature probe compilation failed' }
         # The reference download is inspected only. Never pass it to Windows Installer.
-        & $probe $reference[0].FullName $msi $successor
+        & $probe $reference[0].FullName $msi $successor $exe $changed
         if ($LASTEXITCODE -ne 0) { throw "Legacy check $tag failed at assertion $LASTEXITCODE" }
         Write-Host "PASS $tag reference accepted, foreign signer refused, legacy fixture accepted, trusted successor alone refused"
     }
+    Write-Host 'PASS current pin preserved, enrolled successor accepted, wrong product, untrusted signer and modified bytes rejected'
     # Keep both VM identities separate through the actual handoff.
     $oldPublic = [Security.Cryptography.X509Certificates.X509Certificate2]::new($oldCert.RawData)
     $trust.Add($oldPublic)

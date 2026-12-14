@@ -15,6 +15,10 @@ from candidate import FAMILY, check_entry, digest, load_json, require, validate
 PUBLISHER = '103850469089DEECC19D0DD6CE1D4DD3307601FA'
 
 
+# Uppercase SHA-256 of the DER leaf. Empty means the original pin is still required.
+SUCCESSORS = {'MagicKeys': '', 'DIIISPL': ''}
+
+
 def version(text):
     require(re.fullmatch(r'(?:0|[1-9][0-9]*)(?:[.](?:0|[1-9][0-9]*)){2}', text), 'Invalid MSI version')
     parts = tuple(map(int, text.split('.')))
@@ -25,7 +29,13 @@ def version(text):
 def package(product, row, kind, folder):
     plan = row['plan']
     validate(product, plan)
-    require(row['format'] == kind and row['signer'] == PUBLISHER and row['verified'] is True,
+    # Legacy MSI always uses the original signer, even when Setup changes identity.
+    pin = SUCCESSORS[product] if kind == 'exe' else ''
+    identity = row['signer'] == PUBLISHER
+    if pin:
+        identity = (re.fullmatch('[0-9A-F]{64}', pin) and row['signer'] == pin
+                    and row.get('windowsTrusted') is True)
+    require(row['format'] == kind and identity and row['verified'] is True,
             'Unverified package or unexpected signer')
     require(row['family'] == FAMILY[product] and row['version'] == plan['version']
             and row['build'] == plan['buildIdentifier'], 'Embedded identity mismatch')

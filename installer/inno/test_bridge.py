@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import bridge as b
 
@@ -62,6 +63,24 @@ class Transition(unittest.TestCase):
             self.assertEqual(b.rehearse(product,recovery,self.root)['action'],'ROLLED_BACK')
             self.add(data,'inno')
             self.assertEqual(b.rehearse(product,data,self.root)['action'],'COMPLETE')
+
+    def test_successor_is_product_specific_and_never_replaces_the_bridge_pin(self):
+        for product in b.FAMILY:
+            data = self.inputs(product)
+            pin = 'A' * 64
+            data['setup'].update(signer=pin, windowsTrusted=True)
+            self.add(data, 'old')
+            with self.assertRaisesRegex(ValueError, 'unexpected signer'):
+                b.rehearse(product, data, self.root)
+            with patch.dict(b.SUCCESSORS, {product: pin}):
+                self.assertEqual(b.rehearse(product, data, self.root)['action'], 'CHECK_BRIDGE')
+                for target, change in [('bridge', dict(signer=pin)), ('setup', dict(windowsTrusted=False)),
+                                       ('setup', dict(signer=b.PUBLISHER)), ('setup', dict(signer='B'*64))]:
+                    changed = deepcopy(data)
+                    changed[target].update(change)
+                    changed['observations'][0]['binding'] = b.binding_id(changed)
+                    with self.assertRaisesRegex(ValueError, 'unexpected signer'):
+                        b.rehearse(product, changed, self.root)
 
     def test_ownership_and_evidence(self):
         for product in b.FAMILY:

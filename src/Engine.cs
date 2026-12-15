@@ -294,7 +294,7 @@ namespace MagicKeys
             try
             {
                 KeyWatch.ForgetPhysical();
-                PostRelease();
+                PostRelease(_cfg.PauseWhenAppleAbsent && !Devices.AppleConnected);
                 EnsureNumLock(_cfg);
                 Action h = DevicesChanged;
                 if (h != null) h();
@@ -496,7 +496,7 @@ namespace MagicKeys
         /// оставался нажатым. Со стороны это выглядит как переставшая слушаться
         /// клавиатура, а причина — наша.
         /// </summary>
-        public void ReleaseHeld() { PostRelease(); }
+        public void ReleaseHeld() { PostRelease(true); }
 
         /// <summary>
         /// Выполнить действие руками потока перехвата — с любого потока.
@@ -576,12 +576,12 @@ namespace MagicKeys
         }
 
         /// <summary>Попросить поток хука отпустить всё зажатое — с любого потока.</summary>
-        private void PostRelease()
+        private void PostRelease(bool interrupted)
         {
             uint id = _threadId;
             if (id != 0)
             {
-                if (!Native.PostThreadMessageW(id, WmRelease, IntPtr.Zero, IntPtr.Zero))
+                if (!Native.PostThreadMessageW(id, WmRelease, interrupted ? new IntPtr(1) : IntPtr.Zero, IntPtr.Zero))
                     Diag.Log("просьба отпустить не дошла до потока перехвата, ошибка "
                              + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
                 return;
@@ -591,7 +591,39 @@ namespace MagicKeys
             // до того, как он отпустит своё, — лезть туда со стороны нельзя: писать
             // в его состояние вдвоём и есть то, от чего заведена эта просьба.
             if (_threadAlive) return;
+            ReleasePosted(interrupted);
+        }
+
+        private void ReleasePosted(bool interrupted)
+        {
+            // Sample before releasing the injected key. A lifted Fn may be
+            // deliberately absent during navigation and has no usable probe.
+            Settings settings = _cfg;
+            ModKey fn = settings.FnSubstitute;
+            ModKey mapped = settings.TargetOf(fn);
+            int target = ModNames.VirtualKey(mapped);
+            // The first reset clears _injected. Ownership survives until key-up,
+            // so subsequent interruptions must still check the same Fn mapping.
+            bool remappedFn = interrupted && mapped != fn && _modTaken.Contains(fn)
+                && IsModifierKey(target);
+            bool targetWasDown = _modsDown.Contains(mapped);
+            bool lostFn = remappedFn && !_modLifted.ContainsKey(fn)
+                && !Held(target) && !Held(ModNames.VirtualKey(fn));
+
             ReleaseEverything();
+            if (!interrupted) return;
+            // Do not count the same held code again as a new physical modifier.
+            if (remappedFn && !targetWasDown) _modsDown.Remove(mapped);
+
+            // Retire swallowed shortcut roles after a gap. A held Fn survives,
+            // as do ordinary device refreshes and settings changes.
+            foreach (ModKey key in new List<ModKey>(_modTaken))
+            {
+                if (settings.TargetOf(key) == key || (key == fn && !lostFn)) continue;
+                _modsDown.Remove(key);
+                _modTaken.Remove(key);
+                if (key == fn) NoteFnSubstitute(settings, key, false);
+            }
         }
 
         /// <summary>Жив ли поток перехвата. Снимается позже идентификатора — см. PostRelease.</summary>
@@ -633,7 +665,8 @@ namespace MagicKeys
                     // хук. Одновременная запись портит их внутренние цепочки, и в худшем
                     // случае обработчик зацикливается: Windows снимает перехват, а всё
                     // зажатое так и остаётся зажатым.
-                    if (msg.hwnd == IntPtr.Zero && msg.message == WmRelease) { ReleaseEverything(); continue; }
+                    if (msg.hwnd == IntPtr.Zero && msg.message == WmRelease)
+                    { ReleasePosted(msg.wParam != IntPtr.Zero); continue; }
                     if (msg.hwnd == IntPtr.Zero && msg.message == WmApply)
                     {
                         // Отпустить старое и взять новое — одним шагом и на своём потоке.

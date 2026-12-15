@@ -426,26 +426,36 @@ namespace MagicKeys
 
         public static string FilePath { get { return Path.Combine(Folder, "settings.xml"); } }
 
+        // The temporary file and the quarantine path are shared by all snapshots.
+        private static readonly object FileSync = new object();
+
         public static Settings Load()
+        {
+            lock (FileSync) return LoadLocked();
+        }
+
+        private static Settings LoadLocked()
         {
             try
             {
-                if (File.Exists(FilePath))
+                using (FileStream fs = File.OpenRead(FilePath))
                 {
-                    using (FileStream fs = File.OpenRead(FilePath))
-                    {
-                        var s = (Settings)new XmlSerializer(typeof(Settings)).Deserialize(fs);
-                        s.Normalize();
-                        return s;
-                    }
+                    var s = (Settings)new XmlSerializer(typeof(Settings)).Deserialize(fs);
+                    s.Normalize();
+                    return s;
                 }
             }
+            catch (FileNotFoundException) { return new Settings(); }
+            catch (DirectoryNotFoundException) { return new Settings(); }
             catch (Exception e)
             {
                 // Молча подсунуть заводские и затереть файл первой же галочкой — значит
                 // потерять настройки без единого слова. Испорченное откладываем рядом:
                 // разобрать его потом можно, а восстановить из ниоткуда — нет.
                 Diag.Log("файл настроек не прочитался", e);
+                // Contention or denied access does not imply corrupt XML.
+                if (e is IOException || e is UnauthorizedAccessException)
+                    return new Settings { ReadFailed = true };
                 try
                 {
                     string bad = FilePath + ".bad";
@@ -464,7 +474,16 @@ namespace MagicKeys
         /// </summary>
         public static string LoadFailed;
 
+        internal bool ReadFailed { get; private set; }
+
         public void Save()
+        {
+            // Model discovery may auto-save before the user opens the window.
+            if (ReadFailed) return;
+            lock (FileSync) SaveLocked();
+        }
+
+        private void SaveLocked()
         {
             try
             {

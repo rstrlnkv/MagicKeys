@@ -314,6 +314,7 @@ namespace MagicKeys
             PausedKeyRelease();
             DisableWithSharedCtrl();
             LostAltGrRelease();
+            InterruptedModifiers();
             SwitcherAltGetsOutOfTheWay();
             OneOwnerForNumpadClear();
             ModifierThroughStaysThrough();
@@ -332,6 +333,7 @@ namespace MagicKeys
             Tables();
             SnapshotByReflection();
             BrokenFile();
+            SettingsReadContention();
             NormalizeRules();
             WatchdogHoldsItsTongue();
             DriverKeymapLeavesFunctionKeys();
@@ -2066,6 +2068,103 @@ namespace MagicKeys
             try { WmApply(off); } finally { Engine.HeldProbe = null; }
             Up(Vk.Capital);
             Check("Disabling still releases synthetic-only Ctrl", Sent() == N(Vk.LControl) + "^", Sent());
+        }
+
+        static void SettingsReadContention()
+        {
+            if (Settings.Folder != Settings.TestFolder) throw new InvalidOperationException();
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LCtrl;
+            s.Save();
+            string backup = Settings.FilePath + ".bad";
+            try
+            {
+                File.WriteAllText(backup, "prior");
+                Settings fallback;
+                using (File.Open(Settings.FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    fallback = Settings.Load();
+                Check("Temporary read failure preserves settings and previous quarantine",
+                      File.Exists(backup) && File.ReadAllText(backup) == "prior"
+                      && Settings.Load().MapCapsLock == ModKey.LCtrl, "file changed");
+                fallback.Save();
+                Check("Automatic save of fallback cannot overwrite unread settings",
+                      Settings.Load().MapCapsLock == ModKey.LCtrl, "saved defaults");
+            }
+            finally
+            {
+                File.Delete(backup);
+                File.Delete(Settings.FilePath);
+            }
+        }
+
+        static void InterruptedModifiers()
+        {
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LWin;
+            Use(s);
+            Down(Vk.Capital);
+            Engine.HeldProbe = delegate(int key) { return false; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Clear();
+            bool copy = Down(Vk.C); Up(Vk.C);
+            Check("Lost Caps release on resume cannot turn C into Cmd+C",
+                  !copy && Sent() == "", Sent());
+            Up(Vk.Capital);
+
+            Use(s);
+            Down(Vk.Capital);
+            WmApply(s); Clear();
+            bool held = Down(Vk.C); Up(Vk.C); Up(Vk.Capital);
+            Check("Applying settings keeps a held Caps command", held, Sent());
+
+            s.MapCapsLock = ModKey.LCtrl;
+            s.FnSubstitute = ModKey.CapsLock;
+            s.FKeys[1] = "media.play";
+            Use(s);
+            Down(Vk.Capital);
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Clear();
+            Down(Vk.F1 + 1); Up(Vk.F1 + 1);
+            Check("Held remapped Fn survives interruption", !Sent().Contains(N(Vk.MediaPlay)), Sent());
+            Up(Vk.Capital);
+
+            s.MapCapsLock = ModKey.LWin;
+            foreach (bool repeated in new[] { false, true })
+            foreach (bool stillHeld in new[] { false, true })
+            {
+                Use(s);
+                Down(Vk.Capital);
+                if (repeated)
+                {
+                    Engine.HeldProbe = delegate(int key) { return key == Vk.LWin; };
+                    try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                }
+                Engine.HeldProbe = delegate(int key) { return stillHeld && key == Vk.LWin; };
+                try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                Clear();
+                Down(Vk.F1 + 1); Up(Vk.F1 + 1);
+                bool media = Sent().Contains(N(Vk.MediaPlay));
+                Clear();
+                bool command = Down(Vk.C); Up(Vk.C);
+                Up(Vk.Capital);
+                Clear();
+                bool afterUp = Down(Vk.C); Up(Vk.C);
+                Check("Caps as Fn and Win after interruption, repeated=" + repeated + ", held=" + stillHeld,
+                      media != stillHeld && command == stillHeld && !afterUp,
+                      "media=" + media + ", command=" + command + ", after up=" + afterUp);
+            }
+
+            Use(s);
+            Down(Vk.LWin); Down(Vk.Capital);
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LWin; };
+            try { _eng.ReleaseHeld(); _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Up(Vk.Capital);
+            bool physical = Down(Vk.C); Up(Vk.C);
+            Up(Vk.LWin);
+            bool released = Down(Vk.C); Up(Vk.C);
+            Check("Repeated reset retains an independently held Win until its own release",
+                  physical && !released, Sent());
         }
 
         static void LostAltGrRelease()

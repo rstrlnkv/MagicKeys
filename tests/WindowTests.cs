@@ -1438,6 +1438,17 @@ namespace MagicKeys
                 Check("о непрочитанном файле сказано на первой странице",
                       Says((UIElement)m.Invoke(_win, null), Settings.LoadFailed),
                       "карточки нет");
+                var readFailed = typeof(Settings).GetProperty("ReadFailed",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                try
+                {
+                    readFailed.SetValue(_s, true, null);
+                    var page = (UIElement)m.Invoke(_win, null);
+                    Check("Temporary read failure warns about unsaved changes without claiming corruption",
+                          Says(page, "Изменения не сохранятся") && !Says(page, Settings.LoadFailed),
+                          "missing or conflicting read warning");
+                }
+                finally { readFailed.SetValue(_s, false, null); }
             }
             catch (Exception e) { Check("страница с испорченным файлом собирается", false, Inner(e)); }
             Settings.LoadFailed = was;

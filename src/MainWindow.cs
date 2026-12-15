@@ -1483,7 +1483,11 @@ namespace MagicKeys
             stack.Children.Add(StateCard());
             stack.Children.Add(KeyboardCard());
 
-            if (!String.IsNullOrEmpty(Settings.LoadFailed))
+            if (_s.ReadFailed)
+                stack.Children.Add(Card("Файл настроек недоступен", null,
+                    Note("Сейчас действуют заводские настройки. Изменения не сохранятся. " +
+                         "Проверьте доступ к файлу и перезапустите MagicKeys.\n\n" + Settings.FilePath)));
+            else if (!String.IsNullOrEmpty(Settings.LoadFailed))
                 stack.Children.Add(Card("Прежние настройки не прочитались", null,
                     Note("Файл настроек оказался испорчен — оборванной записью, чужой правкой, " +
                          "сбоем диска. Программа взяла заводские, а прежний файл отложила " +

@@ -50,7 +50,11 @@ Name: "{app}"; Flags: uninsalwaysuninstall
 #endif
 
 [Files]
+#ifdef MigrationLab
+Source: "payload\{#Product}.exe"; DestDir: "{app}"; Flags: replacesameversion; AfterInstall: CommitProgram
+#else
 Source: "payload\{#Product}.exe"; DestDir: "{app}"; Flags: replacesameversion
+#endif
 Source: "payload\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "payload\README.md"; DestDir: "{app}"; Flags: ignoreversion
 #if Product == "MagicKeys"
@@ -74,6 +78,29 @@ Root: HKA; Subkey: "Software\{#Product}\Inno"; ValueType: string; ValueName: "Ph
 [Code]
 const
   StateKey = 'Software\{#Product}\Inno';
+
+#ifdef MigrationLab
+function OpenProgram(FileName: String; Access, Share, Security, Disposition, Flags: LongWord; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function FlushProgram(FileHandle: THandle): Boolean;
+  external 'FlushFileBuffers@kernel32.dll stdcall';
+function CloseProgram(FileHandle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+procedure CommitProgram;
+var
+  ProgramFile: THandle;
+begin
+  // Flush the actual first payload before proceeding to supporting files.
+  // Never create a missing file or follow a reparse point.
+  ProgramFile := OpenProgram(ExpandConstant('{app}\{#Product}.exe'), $40000000, 1, 0, 3, $00200000, 0);
+  try
+    if not FlushProgram(ProgramFile) then RaiseException(CustomMessage('Blocked'));
+  finally
+    CloseProgram(ProgramFile);
+  end;
+end;
+#endif
 
 function NewerBuild(const OldBuild: String): Boolean;
 var

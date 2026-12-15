@@ -320,6 +320,21 @@ namespace WindowsDelivery
             }
         }
 
+        private static void RecoveryClaims()
+        {
+            const string binding = "account|attempt|manifest";
+            const string valid = binding + "|100";
+            Expect(MigrationStartup.Claim("installing", binding, null, false, false, 1) == 1, "First claim");
+            Expect(MigrationStartup.Claim("restoring", binding, valid, false, false, 101) == 2, "New boot");
+            Expect(MigrationStartup.Claim("restoring", binding, valid, true, false, 101) == 0, "No third claim");
+            Expect(MigrationStartup.Claim("restoring", binding, valid, false, true, 101) == 0, "Completed worker");
+            foreach (string phase in new[] { "complete", "restored", "other", null })
+                Expect(MigrationStartup.Claim(phase, binding, valid, false, false, 101) == 0, "Terminal or invalid phase");
+            foreach (string other in new[] { "", "other|1", binding + "|-1", binding + "|0", binding + "|bad",
+                                             binding + "|101", binding + "|102", valid + "|1" })
+                Expect(MigrationStartup.Claim("restoring", binding, other, false, false, 101) == 0, "Foreign, invalid or current boot");
+        }
+
         public static void Main(string[] args)
         {
             string restart = Environment.GetEnvironmentVariable("DELIVERY_TEST_RESTART");
@@ -332,6 +347,7 @@ namespace WindowsDelivery
             if (args.Length != 0) { Environment.ExitCode = Handoff(args); return; }
             if (Environment.OSVersion.Platform == PlatformID.Win32NT) ExitOrder();
 
+            RecoveryClaims();
             Schedule();
             Transfers();
             LateCancellation();

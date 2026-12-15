@@ -33,7 +33,7 @@ jobs:
       - name: Verify update scheduling and transfers offline
         shell: cmd
         run: |
-          "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:"%RUNNER_TEMP%\delivery-tests.exe" src\UpdateSession.cs src\ReleasePolicy.cs tests\DeliveryTests.cs || exit /b 1
+          "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:"%RUNNER_TEMP%\delivery-tests.exe" /r:System.Web.Extensions.dll src\UpdateSession.cs src\ReleasePolicy.cs src\MigrationStartup.cs tests\DeliveryTests.cs || exit /b 1
           "%RUNNER_TEMP%\delivery-tests.exe" || exit /b 1
       - name: Test MSI version bounds and family before packaging
         shell: powershell

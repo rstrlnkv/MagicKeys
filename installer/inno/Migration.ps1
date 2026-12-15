@@ -44,7 +44,7 @@ $autoImage = Join-Path $txn 'Recover.exe'
 $autoScript = Join-Path $txn 'Migration.ps1'
 $pending = Join-Path $txn 'auto.pending'
 $once = 'Software\Microsoft\Windows\CurrentVersion\RunOnce'
-$value = "$Product.Migration.$Attempt"
+$value = "!$Product.Migration.$Attempt"
 $command = '"{0}" --recover-migration {1} {2}' -f $autoImage,$Attempt,$ManifestHash
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $binding = "$identity|$Attempt|$ManifestHash"
@@ -207,7 +207,7 @@ function Arm-Updater {
     Write-Host 'TRACE updater armed for sign-in'
 }
 function Disarm-Updater {
-    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true)
+    $k = if (!$Automatic) { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true) }
     if ($k) {
         try {
             if ($k.GetValue($value) -ceq $command) {
@@ -453,6 +453,7 @@ try {
     Assert-Plain $setup
     $locks += [IO.File]::OpenRead($setup)
     Assert-Package $setup $plan.setup $plan.successor
+    if ((Get-Owner) -ne 'bridge') { throw 'Expected a supported MSI installation' }
     $shortcut = Get-Shortcut
     $profileHash = Get-TreeHash $settings
     $bridgeTree = Get-TreeHash $app

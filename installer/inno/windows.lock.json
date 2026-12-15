@@ -1,7 +1,7 @@
 {
   "Installer/Windows": {
     "sha256": {
-      "installer/inno/Migration.ps1": "1bbcccd23cb7268eab5d72988c54e2039d5be3adbfe77b29cc82c63128cb1240",
+      "installer/inno/Migration.ps1": "61fa153582ade525978e0094ea5c805e2edb3255ce9060407673f2721f4d1219",
       "installer/inno/Setup.iss": "7c69dbc2f380b400f16c6b67aefe0075c4534e8948afbc106c548f0ca706c646",
       "installer/inno/TestMigration.ps1": "9215290c158f197995c22269fb31063eb16b40bb8159278dde51d3cf1804717c",
       "installer/inno/TestPartial.ps1": "6f378e26e3b76cadda9399eb17c349b3aad16c2fc7361c4565f316eb535854da",
@@ -12,15 +12,15 @@
       "installer/inno/test_bridge.py": "8fa902eb96a4b07b73c197779862d4f7235c5bbcca8c6b4e9ab0c992685ce119",
       "installer/inno/test_candidate.py": "18d84e1f4703754ec55770fc090df7e7c7579faeb095a5b94bfd757f045a01e8"
     },
-    "version": "0.5.0"
+    "version": "0.5.1"
   },
   "Updater/Windows": {
     "sha256": {
-      "src/MigrationStartup.cs": "cfe30d52d384fc18f5ea555639d39352047cebc7b8a4bba71d075c1515f4b452",
+      "src/MigrationStartup.cs": "7aca59456c251ec750f131fd8f98f27c05370b62edce573eca65a7106b8d9b1c",
       "src/ReleasePolicy.cs": "f23d5892bb91b3586b73a98bf46034d33477df7ae077955d4019d5686338780f",
       "src/UpdateSession.cs": "f7a5954fc3d141e2b2f5c9176507be9eb3208f67b80775657c225332ad55e0a6",
-      "tests/DeliveryTests.cs": "6c53e9cbdc5c9b5ef95576cc7f6260e8a34ab176e81bd3bbb2546db1fe55f24c"
+      "tests/DeliveryTests.cs": "a42b5ecf1bdec652a3110513d132239b0f395faa6717b444fa1336474a6d2262"
     },
-    "version": "0.5.0"
+    "version": "0.5.1"
   }
 }

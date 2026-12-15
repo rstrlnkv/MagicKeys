@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -19,6 +21,26 @@ namespace WindowsDelivery
         internal const string Arm = "--arm-migration";
         internal const string Recover = "--recover-migration";
         private const string Once = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+
+        [DllImport("kernel32.dll")]
+        private static extern ulong GetTickCount64();
+
+        // A second claim is possible only across a boot boundary and only
+        // after an interrupted, verified recovery. A completed result is final.
+        internal static int Claim(string phase, string binding, string previous, bool retried,
+                                  bool finished, long boot)
+        {
+            if (retried || finished || (phase != "detaching" && phase != "installing" &&
+                phase != "restoring" && phase != "failed")) return 0;
+            if (previous == null) return 1;
+            string prefix = binding + "|";
+            long ticks;
+            if (!previous.StartsWith(prefix, StringComparison.Ordinal) ||
+                !long.TryParse(previous.Substring(prefix.Length), NumberStyles.None,
+                               CultureInfo.InvariantCulture, out ticks) || ticks <= 0 || ticks >= boot)
+                return 0;
+            return 2;
+        }
 
         private static string Digest(Stream input)
         {
@@ -102,10 +124,21 @@ namespace WindowsDelivery
                     Plain(ticket);
                     if (File.ReadAllText(ticket) != binding || File.Exists(result) ||
                         phase == "complete" || phase == "restored") return 8;
-                    // Windows consumes a non-prefixed RunOnce entry before launch.
-                    // An early command while the original is armed must do nothing.
+                    // The shell consumes a one-shot entry before launching the helper.
+                    // The protected ticket and receipts authorize recovery, never HKCU.
+                    string gate = Path.Combine(root, "lock");
+                    Plain(gate);
+                    using (File.OpenRead(gate)) { }
                     using (var once = Registry.CurrentUser.OpenSubKey(Once))
-                        if (once != null && once.GetValue(key) != null) return 8;
+                        if (once != null && (once.GetValue(key) != null ||
+                            once.GetValue(key + ".Retry") != null)) return 8;
+                    string first = Path.Combine(folder, "auto.started");
+                    string second = Path.Combine(folder, "auto.retry");
+                    string prior = null;
+                    if (File.Exists(first)) { Plain(first); prior = File.ReadAllText(first); }
+                    long boot = DateTime.UtcNow.Ticks - checked((long)GetTickCount64() * TimeSpan.TicksPerMillisecond);
+                    int claim = Claim(phase, binding, prior, File.Exists(second), File.Exists(result), boot);
+                    if (claim == 0) return 8;
                     if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     {
                         // Only request normal Windows consent for this exact helper.
@@ -119,8 +152,8 @@ namespace WindowsDelivery
                             return elevated.ExitCode;
                         }
                     }
-                    // One attempt. No re-registration and no retry on invalid input.
-                    string receipt = Path.Combine(folder, "auto.started");
+                    // CreateNew makes the claim exclusive across concurrent launches.
+                    string receipt = claim == 1 ? first : second;
                     Save(receipt, binding + "|" + DateTime.UtcNow.Ticks);
                     var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
                         @"WindowsPowerShell\v1.0\powershell.exe"));

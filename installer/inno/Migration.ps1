@@ -207,7 +207,7 @@ function Arm-Updater {
     Write-Host 'TRACE updater armed for sign-in'
 }
 function Disarm-Updater {
-    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true)
+    $k = if (!$Automatic) { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true) }
     if ($k) {
         try {
             if ($k.GetValue($value) -ceq $command) {
@@ -336,6 +336,21 @@ function Resolve-Transaction([string]$Phase) {
         Assert-Partial $prepared
         if (@(Get-ChildItem -LiteralPath $prepared -Force).Count -ne 1) { throw 'Invalid prepared directory' }
     } elseif ($owner -ne 'none') { throw 'No transaction-bound partial installation' }
+    # Only the verified, elevated MSI repair can request one further sign-in.
+    # The original entry has already been consumed. Never renew a retry.
+    if ($Automatic -and !(Test-Path -LiteralPath "$txn\auto.retry")) {
+        Assert-Plain "$txn\auto.started"
+        $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($once)
+        try {
+            if ($null -ne $k.GetValue($value) -or $null -ne $k.GetValue("$value.Retry")) {
+                throw 'Sign-in entry conflict'
+            }
+            $k.SetValue("$value.Retry",$command,[Microsoft.Win32.RegistryValueKind]::String)
+            $script:retryArmed = $true
+            $k.Flush()
+            if ($k.GetValue("$value.Retry") -cne $command) { throw 'Retry registration failed' }
+        } finally { $k.Dispose() }
+    }
     Save-State 'restoring'
     Sync-Transaction
     $current = Get-Owner -InspectRepair
@@ -401,6 +416,7 @@ function Assert-Database {
 [void][IO.Directory]::CreateDirectory($homeDir)
 Assert-Plain $homeDir
 $gate = [IO.File]::Open("$homeDir\lock",'OpenOrCreate','ReadWrite','None')
+$retryArmed = $false
 $locks = @()
 try {
     Assert-Idle
@@ -453,6 +469,7 @@ try {
     Assert-Plain $setup
     $locks += [IO.File]::OpenRead($setup)
     Assert-Package $setup $plan.setup $plan.successor
+    if ((Get-Owner) -ne 'bridge') { throw 'Expected a supported MSI installation' }
     $shortcut = Get-Shortcut
     $profileHash = Get-TreeHash $settings
     $bridgeTree = Get-TreeHash $app
@@ -498,6 +515,21 @@ try {
     if ((Get-Content $journal -Raw | ConvertFrom-Json).phase -eq 'restored') { exit 10 }
     if ($result -ne 0) { throw 'Setup did not complete successfully' }
 } finally {
-    foreach ($stream in $locks) { $stream.Dispose() }
-    $gate.Dispose()
+    try {
+        # Normal exit (including a handled failure) cancels the fallback.
+        if ($retryArmed) {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true)
+            if ($k) {
+                try {
+                    if ($k.GetValue("$value.Retry") -ceq $command) {
+                        $k.DeleteValue("$value.Retry",$false)
+                        $k.Flush()
+                    }
+                } finally { $k.Dispose() }
+            }
+        }
+    } finally {
+        foreach ($stream in $locks) { $stream.Dispose() }
+        $gate.Dispose()
+    }
 }

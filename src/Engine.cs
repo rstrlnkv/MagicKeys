@@ -169,12 +169,7 @@ namespace MagicKeys
             return false;
         }
 
-        /// <summary>
-        /// А это — что Windows держит прямо сейчас. Спрашивает один: отступает ли
-        /// раскладка Apple под зажатой клавишей Windows. Важно тут именно состояние
-        /// системы, а не намерение человека: подменять символ, пока Windows держит Win,
-        /// нельзя — Win+E перестанет открывать проводник.
-        /// </summary>
+        // A held physical key can be remapped or temporarily lifted.
         private bool HoldsAny(int vk1, int vk2)
         {
             foreach (ModKey phys in _modsDown)
@@ -1386,63 +1381,27 @@ namespace MagicKeys
             // а снять зажатый в Windows код будет нечем.
             if (down && _modThrough.Contains(phys)) return false;
 
-            // Клавиши Win берём под контроль и без переназначения, если включён ⌘+Tab:
-            // иначе настоящее нажатие Win уже ушло в систему и отменить его нечем.
-            // А взятое нажатие делает клавишу нашей и на отпускании, каким бы ни было
-            // её назначение: заменитель Fn мы берём и у клавиши, которую не разбираем.
-            bool managed = target != phys
-                        || (s.CmdTabSwitchesWindows && (phys == ModKey.LWin || phys == ModKey.RWin))
-                        || (!down && _modTaken.Contains(phys));
-
-            // Клавишу отпустили — «снято на время» больше не про неё: возвращать некуда,
-            // следующее нажатие придёт заново. Сброс стоит до проверки managed нарочно:
-            // снимаем мы коды и у клавиш, идущих насквозь, а такие уходят из метода
-            // строкой ниже.
-            // И «ушло в приложение» — тоже: отпускание уйдёт туда же, куда ушло нажатие.
-            if (!down) _modThrough.Remove(phys);
-
-            bool lifted = !down && _modLifted.ContainsKey(phys);
-            if (lifted) _modLifted.Remove(phys);
-
-            if (!managed)
-            {
-                if (down) _modThrough.Add(phys);
-                return false;
-            }
-
-            // Отпускание всегда снимает то, что ушло в Windows на нажатии, а не то,
-            // что назначено сейчас. Назначение можно сменить, пока клавишу держат —
-            // и тогда нынешний код уходил вхолостую, а настоящий оставался нажатым.
-            // Снять его после этого было нечем: физическую клавишу человек уже отпустил.
             if (!down)
             {
-                // Отпускание клавиши, нажатия которой мы не брали, — не наше дело.
-                // Раньше здесь глотали всегда: достаточно было сменить назначение,
-                // пока клавишу держат, — настоящее нажатие уже ушло в Windows, а её
-                // отпускание мы съедали, и клавиша оставалась зажатой навсегда.
-                if (!_modTaken.Remove(phys)) return false;
-
-                int had;
-                if (_injected.TryGetValue(phys, out had))
+                _modThrough.Remove(phys);
+                bool lifted = _modLifted.Remove(phys);
+                if (_modTaken.Remove(phys))
                 {
-                    _injected.Remove(phys);
-                    // Код уже снят с Windows — снимать второй раз значит слать отпускание
-                    // без пары. Запись при этом убрать надо: держать больше нечего.
-                    if (lifted) return true;
-                    // Тот же код может держать и вторая клавиша: назначить две клавиши
-                    // на одно и то же окно позволяет. Отпустив его, пока вторую держат,
-                    // мы снимали ⇧ посреди набора, и вернуть его было нечем.
-                    //
-                    // Спрашиваем WindowsHolds, а не запись: _injected значит «мы посылали
-                    // нажатие», а держит ли Windows этот код сейчас, знает только он.
-                    // У второй клавиши код мог быть снят аккордом — и она считалась
-                    // держащей снятое, а первая залипала.
-                    bool other = false;
-                    foreach (KeyValuePair<ModKey, int> p in _injected)
-                        if (WindowsHolds(p.Key) == had) other = true;
-                    if (!other) Input.Key(had, false);
+                    ReleaseInjected(phys, lifted);
+                    return true;
                 }
-                return true;
+
+                // A physical key-up would also release the same code held by a remap.
+                int own = ModNames.VirtualKey(phys);
+                return own != 0 && HoldsAny(own, own);
+            }
+
+            // Win needs explicit control for Cmd+Tab even without a remap.
+            if (target == phys && !(s.CmdTabSwitchesWindows &&
+                (phys == ModKey.LWin || phys == ModKey.RWin)))
+            {
+                _modThrough.Add(phys);
+                return false;
             }
 
             _modTaken.Add(phys);
@@ -1469,6 +1428,26 @@ namespace MagicKeys
             _modLifted.Remove(phys);
             if (_subLifted == phys) _subLifted = ModKey.None;
             return true;
+        }
+
+        // The caller already removed the physical owner from _modsDown.
+        // Count both pass-through and remapped owners, excluding lifted codes.
+        private void ReleaseInjected(ModKey phys, bool lifted)
+        {
+            int vk;
+            if (!_injected.TryGetValue(phys, out vk)) return;
+            _injected.Remove(phys);
+            if (!lifted && !HoldsAny(vk, vk)) Input.Key(vk, false);
+        }
+
+        private bool HeldThrough(int vk)
+        {
+            // Held alone can report our injection. Require a physical down that
+            // reached Windows and has not been lifted by a chord.
+            foreach (ModKey key in _modThrough)
+                if (ModNames.VirtualKey(key) == vk && !_modLifted.ContainsKey(key)
+                    && !_modTaken.Contains(key) && Held(vk)) return true;
+            return false;
         }
 
         private static int FnNavTarget(int vk)
@@ -1846,14 +1825,15 @@ namespace MagicKeys
                 }
 
                 _modThrough.Remove(phys);
-                // Отпускание мы ВИДЕЛИ — значит и записать его обязаны. Прежде оно
-                // терялось целиком: множество нажатого продолжало держать клавишу,
-                // которую человек отпустил. Caps Lock в роли control — снять галочку,
-                // отпустить клавишу, поставить галочку обратно, — и возврат зажатого
-                // нажимал control, которого никто не держит: снять его было нечем,
-                // и каждая буква уходила Ctrl+буквой. А ⌘, живущая на ⌥, оставалась
-                // «зажатой» навсегда: каждая буква становилась сочетанием macOS,
-                // то есть «c» копировало, «q» закрывало окно.
+                // Paused key-ups always reach Windows. Retire every injection of
+                // that code before a later owner release or queued reset can repeat it.
+                int own = ModNames.VirtualKey(phys);
+                foreach (ModKey owner in _modsDown)
+                {
+                    int injected;
+                    if (_injected.TryGetValue(owner, out injected) && injected == own)
+                        _injected.Remove(owner);
+                }
                 _modsDown.Remove(phys);
                 // Снятое запоминаем ДО того, как забыть: код, снятый раньше аккордом
                 // или навигацией, Windows уже не держит, и отпускать его второй раз
@@ -1861,26 +1841,12 @@ namespace MagicKeys
                 // разбор считает дефектом.
                 bool wasLifted = _modLifted.Remove(phys);
                 if (_subLifted == phys) _subLifted = ModKey.None;
-                if (!_modTaken.Remove(phys)) return;
-
-                // И подставленный код, если он ещё висит: отпустить его больше некому.
-                int had;
-                if (!_injected.TryGetValue(phys, out had)) return;
-                _injected.Remove(phys);
-                if (wasLifted) return;
-                bool other = false;
-                foreach (KeyValuePair<ModKey, int> p in _injected)
-                    if (WindowsHolds(p.Key) == had) other = true;
-                if (!other) Input.Key(had, false);
+                if (_modTaken.Remove(phys)) ReleaseInjected(phys, wasLifted);
                 return;
             }
-            // Только если у клавиши нет хозяина. Запись заводится и здесь, и в хвосте
-            // разбора, а снимает её один хвост — слои, вернувшиеся раньше, до него
-            // не доходят. Записанная поверх чужого владения, она переживала отпускание
-            // и оставалась навсегда: Busy отвечал «занята приложением», и ⌥+← молча
-            // переставало узнаваться до ближайшего сброса.
-            if (Busy(vk, scan)) return;
-            if (down) _letThrough.Add(vk); else _letThrough.Remove(vk);
+            // Only claim an unowned press. Always retire our own pass-through record.
+            if (!down) _letThrough.Remove(vk);
+            else if (!Busy(vk, scan)) _letThrough.Add(vk);
         }
 
         /// <summary>
@@ -2145,11 +2111,16 @@ namespace MagicKeys
                 // посланное не всегда: подставленный нами control записывался бы
                 // в множество нажатого как чужая настоящая клавиша — и оставался там
                 // навсегда, потому что физически его никто не нажимал.
+                // WmApply publishes _cfg only after this reset finishes.
+                Settings cur = after ?? _cfg;
+                bool paused = cur != null && (!cur.Enabled ||
+                    (cur.PauseWhenAppleAbsent && !Devices.AppleConnected));
                 var letGo = new List<int>();
                 foreach (KeyValuePair<ModKey, int> pair in new List<KeyValuePair<ModKey, int>>(_injected))
                 {
                     // Снятое Windows не держит — отпускать нечего. В «уже отпущено»
                     // оно всё равно попадёт: строкой ниже, вместе со всем снятым.
+                    if (paused && HeldThrough(pair.Value)) continue;
                     if (!_modLifted.ContainsKey(pair.Key)) Input.Key(pair.Value, false);
                     letGo.Add(pair.Value);
                 }
@@ -2260,6 +2231,8 @@ namespace MagicKeys
                 // Это лампочка, а не «зажата ли клавиша», — поэтому бит 1, а не 0x8000,
                 // и поэтому же шов HeldProbe сюда не годится: он отвечает про удержание.
                 _capsOn = (Native.GetKeyState(Vk.Capital) & 1) != 0;
+                // AltGr may have been released while the hook was unavailable.
+                if (_phantomCtrl && !Held(Vk.LControl)) _phantomCtrl = false;
 
                 // Множество нажатого не стираем вовсе, а сверяем с Windows. Стереть
                 // и перечитать нельзя: у переназначенной клавиши Windows держит
@@ -2272,7 +2245,6 @@ namespace MagicKeys
                 // прозевали (отпускания проходили мимо, пока перехват стоял на паузе),
                 // и убрать то, чего она не держит, — но лишь у клавиш, идущих насквозь:
                 // про остальных она ничего сказать не может.
-                Settings cur = after != null ? after : _cfg;
                 foreach (ModKey phys in new[]
                 {
                     ModKey.LCtrl, ModKey.RCtrl, ModKey.LWin, ModKey.RWin,

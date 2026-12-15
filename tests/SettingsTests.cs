@@ -310,6 +310,10 @@ namespace MagicKeys
             LiftedOnlyOnce();
             RepressAfterChord();
             TwoKeysOneCode();
+            ModifierReleaseOrder();
+            PausedKeyRelease();
+            DisableWithSharedCtrl();
+            LostAltGrRelease();
             SwitcherAltGetsOutOfTheWay();
             OneOwnerForNumpadClear();
             ModifierThroughStaysThrough();
@@ -1295,6 +1299,7 @@ namespace MagicKeys
             Engine.HeldProbe = delegate(int probe) { return probe == Vk.LControl; };
             try { _release.Invoke(_eng, null); }
             finally { Engine.HeldProbe = null; }
+            Check("Reset keeps phantom Ctrl while AltGr is held", PhantomCtrl(), Sent());
             Check("призрачный Ctrl не попадает в перечёт зажатого",
                   !ModsDown().Contains(ModKey.LCtrl),
                   "остался в множестве — снять его оттуда некому");
@@ -1964,6 +1969,117 @@ namespace MagicKeys
                   Count(Sent(), N(Vk.RWin) + "^") == 0, Sent());
             Clear();
             UpE(Vk.RMenu); Clear();
+        }
+
+        static void ModifierReleaseOrder()
+        {
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LCtrl;
+            foreach (bool mappedFirst in new[] { false, true })
+            foreach (bool mappedUpFirst in new[] { false, true })
+            {
+                Use(s);
+                Down(mappedFirst ? Vk.Capital : Vk.LControl);
+                Down(mappedFirst ? Vk.LControl : Vk.Capital);
+                Clear();
+                bool first = Up(mappedUpFirst ? Vk.Capital : Vk.LControl);
+                string middle = Sent();
+                Clear();
+                bool last = Up(mappedUpFirst ? Vk.LControl : Vk.Capital);
+                Check("Shared Ctrl stays down until last release, Caps first down=" + mappedFirst
+                      + ", first up=" + mappedUpFirst,
+                      first && middle == "" && last != mappedUpFirst
+                      && Sent() == (mappedUpFirst ? "" : N(Vk.LControl) + "^"),
+                      first + "/" + middle + " then " + last + "/" + Sent());
+            }
+        }
+
+        static void PausedKeyRelease()
+        {
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LCtrl;
+            s.PauseWhenAppleAbsent = true;
+            foreach (bool mappedUpFirst in new[] { false, true })
+            foreach (string reset in new[] { "none", "before", "between" })
+            {
+                Apple(true); Use(s);
+                Down(Vk.LControl); Down(Vk.Capital); Clear();
+                Apple(false);
+                if (reset == "before")
+                {
+                    Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+                    try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                }
+                bool first = Up(mappedUpFirst ? Vk.Capital : Vk.LControl);
+                if (reset == "between")
+                {
+                    Engine.HeldProbe = delegate(int key) { return mappedUpFirst && key == Vk.LControl; };
+                    try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                }
+                bool last = Up(mappedUpFirst ? Vk.LControl : Vk.Capital);
+                Check("Paused physical Ctrl up passes exactly once, Caps up first=" + mappedUpFirst
+                      + ", reset=" + reset,
+                      !first && !last && Sent() == "", Sent());
+            }
+
+            Apple(true); Use(s);
+            Down(Vk.Capital); Clear();
+            Apple(false);
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Up(Vk.Capital);
+            Check("Reset releases injected Ctrl without a physical owner",
+                  Sent() == N(Vk.LControl) + "^", Sent());
+
+            Use(s);
+            Down(Vk.C); Down(Vk.C); Up(Vk.C);
+            Apple(true);
+            Down(Vk.LWin); Clear();
+            bool copy = Down(Vk.C);
+            Up(Vk.C); Up(Vk.LWin);
+            Seq("Paused repeat and release do not block next Cmd+C", copy,
+                N(Vk.LControl) + "v", N(Vk.C) + "v", N(Vk.C) + "^", N(Vk.LControl) + "^");
+            Apple(false);
+        }
+
+        static void DisableWithSharedCtrl()
+        {
+            Settings on = Fresh();
+            on.MapCapsLock = ModKey.LCtrl;
+            Settings off = on.Snapshot();
+            off.Enabled = false;
+            foreach (bool capsFirst in new[] { false, true })
+            {
+                Use(on);
+                Down(Vk.LControl); Down(Vk.Capital); Clear();
+                Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+                try { WmApply(off); } finally { Engine.HeldProbe = null; }
+                bool first = Up(capsFirst ? Vk.Capital : Vk.LControl);
+                bool last = Up(capsFirst ? Vk.LControl : Vk.Capital);
+                Check("Disabling leaves Ctrl release to its physical owner, Caps up first=" + capsFirst,
+                      !first && !last && Sent() == "", Sent());
+            }
+
+            Use(on);
+            Down(Vk.Capital); Clear();
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+            try { WmApply(off); } finally { Engine.HeldProbe = null; }
+            Up(Vk.Capital);
+            Check("Disabling still releases synthetic-only Ctrl", Sent() == N(Vk.LControl) + "^", Sent());
+        }
+
+        static void LostAltGrRelease()
+        {
+            Use(Fresh());
+            Send(Vk.LControl, 0x21D, true, false);
+            Engine.HeldProbe = delegate(int key) { return false; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Clear();
+            Send(Vk.Clear, 0x59, true, false);
+            Send(Vk.Clear, 0x59, false, false);
+            Check("Reset after missing AltGr release never restores phantom Ctrl",
+                  !PhantomCtrl() && Sent() == "'='v '='^", Sent());
+            Send(Vk.LControl, 0x21D, false, false);
         }
 
         /// <summary>

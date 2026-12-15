@@ -2077,6 +2077,7 @@ namespace MagicKeys
             s.MapCapsLock = ModKey.LCtrl;
             s.Save();
             string backup = Settings.FilePath + ".bad";
+            string previous = Settings.LoadFailed;
             try
             {
                 File.WriteAllText(backup, "prior");
@@ -2089,10 +2090,35 @@ namespace MagicKeys
                 fallback.Save();
                 Check("Automatic save of fallback cannot overwrite unread settings",
                       Settings.Load().MapCapsLock == ModKey.LCtrl, "saved defaults");
+
+                Check("I/O during XML parsing is not corrupt XML",
+                      Settings.IsReadFailure(new InvalidOperationException("xml", new IOException()))
+                      && Settings.IsReadFailure(new InvalidOperationException("xml", new UnauthorizedAccessException()))
+                      && !Settings.IsReadFailure(new InvalidOperationException("xml", new System.Xml.XmlException())),
+                      "wrong exception classification");
+
+                const string partial = "<Settings>";
+                File.WriteAllText(Settings.FilePath, partial);
+                File.Delete(backup);
+                Directory.CreateDirectory(backup);
+                Settings blocked = Settings.Load();
+                blocked.Save();
+                Check("Failed quarantine prevents automatic overwrite",
+                      blocked.ReadFailed && File.ReadAllText(Settings.FilePath) == partial, "original changed");
+
+                Directory.Delete(backup);
+                File.WriteAllText(backup, "prior");
+                Settings recovered = Settings.Load();
+                Check("Malformed XML is quarantined when the destination becomes available",
+                      !recovered.ReadFailed && !File.Exists(Settings.FilePath)
+                      && Settings.LoadFailed == backup && File.ReadAllText(backup) == partial,
+                      "quarantine failed");
             }
             finally
             {
-                File.Delete(backup);
+                Settings.LoadFailed = previous;
+                if (Directory.Exists(backup)) Directory.Delete(backup);
+                else File.Delete(backup);
                 File.Delete(Settings.FilePath);
             }
         }

@@ -434,35 +434,51 @@ namespace MagicKeys
             lock (FileSync) return LoadLocked();
         }
 
+        // XmlSerializer can wrap a failed stream read in InvalidOperationException.
+        internal static bool IsReadFailure(Exception error)
+        {
+            for (Exception cause = error; cause != null; cause = cause.InnerException)
+                if (cause is IOException || cause is UnauthorizedAccessException
+                    || cause is System.Security.SecurityException) return true;
+            return false;
+        }
+
         private static Settings LoadLocked()
         {
+            bool opened = false;
             try
             {
                 using (FileStream fs = File.OpenRead(FilePath))
                 {
+                    opened = true;
                     var s = (Settings)new XmlSerializer(typeof(Settings)).Deserialize(fs);
                     s.Normalize();
                     return s;
                 }
             }
-            catch (FileNotFoundException) { return new Settings(); }
-            catch (DirectoryNotFoundException) { return new Settings(); }
             catch (Exception e)
             {
+                if (!opened && (e is FileNotFoundException || e is DirectoryNotFoundException))
+                    return new Settings();
                 // Молча подсунуть заводские и затереть файл первой же галочкой — значит
                 // потерять настройки без единого слова. Испорченное откладываем рядом:
                 // разобрать его потом можно, а восстановить из ниоткуда — нет.
                 Diag.Log("файл настроек не прочитался", e);
                 // Contention or denied access does not imply corrupt XML.
-                if (e is IOException || e is UnauthorizedAccessException)
+                if (IsReadFailure(e))
                     return new Settings { ReadFailed = true };
                 try
                 {
                     string bad = FilePath + ".bad";
-                    if (File.Exists(bad)) File.Delete(bad);
-                    if (File.Exists(FilePath)) { File.Move(FilePath, bad); LoadFailed = bad; }
+                    if (File.Exists(bad)) File.Replace(FilePath, bad, null);
+                    else File.Move(FilePath, bad);
+                    LoadFailed = bad;
                 }
-                catch { }
+                catch (Exception failure)
+                {
+                    Diag.Log("не удалось отложить файл настроек", failure);
+                    return new Settings { ReadFailed = true };
+                }
             }
             return new Settings();
         }

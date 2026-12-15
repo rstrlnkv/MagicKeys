@@ -2108,6 +2108,35 @@ namespace MagicKeys
 
                 Directory.Delete(backup);
                 File.WriteAllText(backup, "prior");
+                foreach (int code in new[] { 1176, 1177 })
+                {
+                    bool refused = false;
+                    try
+                    {
+                        Settings.ReplaceQuarantine(Settings.FilePath, backup, delegate(string source, string bad, string rollback)
+                        {
+                            if (code == 1177) File.Move(bad, rollback);
+                            else if (rollback == null) File.Delete(bad);
+                            throw new IOException("Replacement refused");
+                        });
+                    }
+                    catch (IOException) { refused = true; }
+                    Check("Failed quarantine replacement preserves both files (" + code + ")",
+                          refused && File.Exists(backup) && File.ReadAllText(backup) == "prior"
+                          && File.ReadAllText(Settings.FilePath) == partial, "lost settings or previous backup");
+                }
+
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                {
+                    Settings locked;
+                    using (File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.None))
+                        locked = Settings.Load();
+                    locked.Save();
+                    Check("A locked quarantine cannot cause settings to be overwritten",
+                          locked.ReadFailed && File.ReadAllText(backup) == "prior"
+                          && File.ReadAllText(Settings.FilePath) == partial, "locked files changed");
+                }
+
                 Settings recovered = Settings.Load();
                 Check("Malformed XML is quarantined when the destination becomes available",
                       !recovered.ReadFailed && !File.Exists(Settings.FilePath)

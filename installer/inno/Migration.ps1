@@ -44,7 +44,7 @@ $autoImage = Join-Path $txn 'Recover.exe'
 $autoScript = Join-Path $txn 'Migration.ps1'
 $pending = Join-Path $txn 'auto.pending'
 $once = 'Software\Microsoft\Windows\CurrentVersion\RunOnce'
-$value = "!$Product.Migration.$Attempt"
+$value = "$Product.Migration.$Attempt"
 $command = '"{0}" --recover-migration {1} {2}' -f $autoImage,$Attempt,$ManifestHash
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $binding = "$identity|$Attempt|$ManifestHash"
@@ -336,6 +336,21 @@ function Resolve-Transaction([string]$Phase) {
         Assert-Partial $prepared
         if (@(Get-ChildItem -LiteralPath $prepared -Force).Count -ne 1) { throw 'Invalid prepared directory' }
     } elseif ($owner -ne 'none') { throw 'No transaction-bound partial installation' }
+    # Only the verified, elevated MSI repair can request one further sign-in.
+    # The original entry has already been consumed. Never renew a retry.
+    if ($Automatic -and !(Test-Path -LiteralPath "$txn\auto.retry")) {
+        Assert-Plain "$txn\auto.started"
+        $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($once)
+        try {
+            if ($null -ne $k.GetValue($value) -or $null -ne $k.GetValue("$value.Retry")) {
+                throw 'Sign-in entry conflict'
+            }
+            $k.SetValue("$value.Retry",$command,[Microsoft.Win32.RegistryValueKind]::String)
+            $script:retryArmed = $true
+            $k.Flush()
+            if ($k.GetValue("$value.Retry") -cne $command) { throw 'Retry registration failed' }
+        } finally { $k.Dispose() }
+    }
     Save-State 'restoring'
     Sync-Transaction
     $current = Get-Owner -InspectRepair
@@ -401,6 +416,7 @@ function Assert-Database {
 [void][IO.Directory]::CreateDirectory($homeDir)
 Assert-Plain $homeDir
 $gate = [IO.File]::Open("$homeDir\lock",'OpenOrCreate','ReadWrite','None')
+$retryArmed = $false
 $locks = @()
 try {
     Assert-Idle
@@ -499,6 +515,21 @@ try {
     if ((Get-Content $journal -Raw | ConvertFrom-Json).phase -eq 'restored') { exit 10 }
     if ($result -ne 0) { throw 'Setup did not complete successfully' }
 } finally {
-    foreach ($stream in $locks) { $stream.Dispose() }
-    $gate.Dispose()
+    try {
+        # Normal exit (including a handled failure) cancels the fallback.
+        if ($retryArmed) {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true)
+            if ($k) {
+                try {
+                    if ($k.GetValue("$value.Retry") -ceq $command) {
+                        $k.DeleteValue("$value.Retry",$false)
+                        $k.Flush()
+                    }
+                } finally { $k.Dispose() }
+            }
+        }
+    } finally {
+        foreach ($stream in $locks) { $stream.Dispose() }
+        $gate.Dispose()
+    }
 }

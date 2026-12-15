@@ -1,7 +1,7 @@
 {
   "Installer/Windows": {
     "sha256": {
-      "installer/inno/Migration.ps1": "08bb9a44c1c963735b0978d8954b2861f59b8fc7237fcc469f4fa21d3edc3958",
+      "installer/inno/Migration.ps1": "61fa153582ade525978e0094ea5c805e2edb3255ce9060407673f2721f4d1219",
       "installer/inno/Setup.iss": "7c69dbc2f380b400f16c6b67aefe0075c4534e8948afbc106c548f0ca706c646",
       "installer/inno/TestMigration.ps1": "9215290c158f197995c22269fb31063eb16b40bb8159278dde51d3cf1804717c",
       "installer/inno/TestPartial.ps1": "6f378e26e3b76cadda9399eb17c349b3aad16c2fc7361c4565f316eb535854da",
@@ -16,7 +16,7 @@
   },
   "Updater/Windows": {
     "sha256": {
-      "src/MigrationStartup.cs": "a26f29eaee481524c7323d6b4bec7b160acfb6d2a35cbc98ff96c9a1a2bc7066",
+      "src/MigrationStartup.cs": "7aca59456c251ec750f131fd8f98f27c05370b62edce573eca65a7106b8d9b1c",
       "src/ReleasePolicy.cs": "f23d5892bb91b3586b73a98bf46034d33477df7ae077955d4019d5686338780f",
       "src/UpdateSession.cs": "f7a5954fc3d141e2b2f5c9176507be9eb3208f67b80775657c225332ad55e0a6",
       "tests/DeliveryTests.cs": "a42b5ecf1bdec652a3110513d132239b0f395faa6717b444fa1336474a6d2262"

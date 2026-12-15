@@ -88,7 +88,7 @@ namespace WindowsDelivery
                 string journal = Path.Combine(folder, "state.json");
                 string ticket = Path.Combine(folder, "auto.pending");
                 string result = Path.Combine(folder, "auto.result");
-                string key = "!" + product + ".Migration." + attempt;
+                string key = product + ".Migration." + attempt;
                 string command = "\"" + image + "\" " + Recover + " " + attempt + " " + hash;
                 if (command.Length >= 260 || !String.Equals(Assembly.GetEntryAssembly().Location, image,
                         StringComparison.OrdinalIgnoreCase)) return 3;
@@ -124,14 +124,14 @@ namespace WindowsDelivery
                     Plain(ticket);
                     if (File.ReadAllText(ticket) != binding || File.Exists(result) ||
                         phase == "complete" || phase == "restored") return 8;
-                    // Defer removal until the command exits. Do not write to
-                    // RunOnce while it is being processed. A live controller
-                    // owns the exclusive lock and must not be interrupted.
-                    using (var once = Registry.CurrentUser.OpenSubKey(Once))
-                        if (once == null || (string)once.GetValue(key) != command) return 8;
+                    // The shell consumes a one-shot entry before launching the helper.
+                    // The protected ticket and receipts authorize recovery, never HKCU.
                     string gate = Path.Combine(root, "lock");
                     Plain(gate);
                     using (File.OpenRead(gate)) { }
+                    using (var once = Registry.CurrentUser.OpenSubKey(Once))
+                        if (once != null && (once.GetValue(key) != null ||
+                            once.GetValue(key + ".Retry") != null)) return 8;
                     string first = Path.Combine(folder, "auto.started");
                     string second = Path.Combine(folder, "auto.retry");
                     string prior = null;

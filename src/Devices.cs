@@ -164,10 +164,11 @@ namespace MagicKeys
             // сторожевого таймера — могли оставить список от одного прохода, а признак
             // «Apple на месте» от другого, и оба объявляли, что набор изменился.
             string mark = Mark(found);
-            bool changed;
+            bool changed, sourceChanged;
             lock (Sync)
             {
                 changed = mark != _mark;
+                sourceChanged = !String.Equals(_appleStatusPath, statusPath, StringComparison.OrdinalIgnoreCase);
                 _cache = found;
                 _appleModel = model;
                 _appleConnected = apple;
@@ -195,6 +196,11 @@ namespace MagicKeys
                 KeyboardBattery.Invalidate();
                 Action h = SetChanged;
                 if (h != null) h();
+            }
+            else if (sourceChanged)
+            {
+                // A new HID collection does not imply a new keyboard layout.
+                KeyboardBattery.SourceChanged();
             }
         }
 

@@ -310,6 +310,11 @@ namespace MagicKeys
             LiftedOnlyOnce();
             RepressAfterChord();
             TwoKeysOneCode();
+            ModifierReleaseOrder();
+            PausedKeyRelease();
+            DisableWithSharedCtrl();
+            LostAltGrRelease();
+            InterruptedModifiers();
             SwitcherAltGetsOutOfTheWay();
             OneOwnerForNumpadClear();
             ModifierThroughStaysThrough();
@@ -328,6 +333,7 @@ namespace MagicKeys
             Tables();
             SnapshotByReflection();
             BrokenFile();
+            SettingsReadContention();
             NormalizeRules();
             WatchdogHoldsItsTongue();
             DriverKeymapLeavesFunctionKeys();
@@ -1295,6 +1301,7 @@ namespace MagicKeys
             Engine.HeldProbe = delegate(int probe) { return probe == Vk.LControl; };
             try { _release.Invoke(_eng, null); }
             finally { Engine.HeldProbe = null; }
+            Check("Reset keeps phantom Ctrl while AltGr is held", PhantomCtrl(), Sent());
             Check("призрачный Ctrl не попадает в перечёт зажатого",
                   !ModsDown().Contains(ModKey.LCtrl),
                   "остался в множестве — снять его оттуда некому");
@@ -1964,6 +1971,269 @@ namespace MagicKeys
                   Count(Sent(), N(Vk.RWin) + "^") == 0, Sent());
             Clear();
             UpE(Vk.RMenu); Clear();
+        }
+
+        static void ModifierReleaseOrder()
+        {
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LCtrl;
+            foreach (bool mappedFirst in new[] { false, true })
+            foreach (bool mappedUpFirst in new[] { false, true })
+            {
+                Use(s);
+                Down(mappedFirst ? Vk.Capital : Vk.LControl);
+                Down(mappedFirst ? Vk.LControl : Vk.Capital);
+                Clear();
+                bool first = Up(mappedUpFirst ? Vk.Capital : Vk.LControl);
+                string middle = Sent();
+                Clear();
+                bool last = Up(mappedUpFirst ? Vk.LControl : Vk.Capital);
+                Check("Shared Ctrl stays down until last release, Caps first down=" + mappedFirst
+                      + ", first up=" + mappedUpFirst,
+                      first && middle == "" && last != mappedUpFirst
+                      && Sent() == (mappedUpFirst ? "" : N(Vk.LControl) + "^"),
+                      first + "/" + middle + " then " + last + "/" + Sent());
+            }
+        }
+
+        static void PausedKeyRelease()
+        {
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LCtrl;
+            s.PauseWhenAppleAbsent = true;
+            foreach (bool mappedUpFirst in new[] { false, true })
+            foreach (string reset in new[] { "none", "before", "between" })
+            {
+                Apple(true); Use(s);
+                Down(Vk.LControl); Down(Vk.Capital); Clear();
+                Apple(false);
+                if (reset == "before")
+                {
+                    Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+                    try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                }
+                bool first = Up(mappedUpFirst ? Vk.Capital : Vk.LControl);
+                if (reset == "between")
+                {
+                    Engine.HeldProbe = delegate(int key) { return mappedUpFirst && key == Vk.LControl; };
+                    try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                }
+                bool last = Up(mappedUpFirst ? Vk.LControl : Vk.Capital);
+                Check("Paused physical Ctrl up passes exactly once, Caps up first=" + mappedUpFirst
+                      + ", reset=" + reset,
+                      !first && !last && Sent() == "", Sent());
+            }
+
+            Apple(true); Use(s);
+            Down(Vk.Capital); Clear();
+            Apple(false);
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Up(Vk.Capital);
+            Check("Reset releases injected Ctrl without a physical owner",
+                  Sent() == N(Vk.LControl) + "^", Sent());
+
+            Use(s);
+            Down(Vk.C); Down(Vk.C); Up(Vk.C);
+            Apple(true);
+            Down(Vk.LWin); Clear();
+            bool copy = Down(Vk.C);
+            Up(Vk.C); Up(Vk.LWin);
+            Seq("Paused repeat and release do not block next Cmd+C", copy,
+                N(Vk.LControl) + "v", N(Vk.C) + "v", N(Vk.C) + "^", N(Vk.LControl) + "^");
+            Apple(false);
+        }
+
+        static void DisableWithSharedCtrl()
+        {
+            Settings on = Fresh();
+            on.MapCapsLock = ModKey.LCtrl;
+            Settings off = on.Snapshot();
+            off.Enabled = false;
+            foreach (bool capsFirst in new[] { false, true })
+            {
+                Use(on);
+                Down(Vk.LControl); Down(Vk.Capital); Clear();
+                Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+                try { WmApply(off); } finally { Engine.HeldProbe = null; }
+                bool first = Up(capsFirst ? Vk.Capital : Vk.LControl);
+                bool last = Up(capsFirst ? Vk.LControl : Vk.Capital);
+                Check("Disabling leaves Ctrl release to its physical owner, Caps up first=" + capsFirst,
+                      !first && !last && Sent() == "", Sent());
+            }
+
+            Use(on);
+            Down(Vk.Capital); Clear();
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+            try { WmApply(off); } finally { Engine.HeldProbe = null; }
+            Up(Vk.Capital);
+            Check("Disabling still releases synthetic-only Ctrl", Sent() == N(Vk.LControl) + "^", Sent());
+        }
+
+        static void SettingsReadContention()
+        {
+            if (Settings.Folder != Settings.TestFolder) throw new InvalidOperationException();
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LCtrl;
+            s.Save();
+            string backup = Settings.FilePath + ".bad";
+            string previous = Settings.LoadFailed;
+            try
+            {
+                File.WriteAllText(backup, "prior");
+                Settings fallback;
+                using (File.Open(Settings.FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    fallback = Settings.Load();
+                Check("Temporary read failure preserves settings and previous quarantine",
+                      File.Exists(backup) && File.ReadAllText(backup) == "prior"
+                      && Settings.Load().MapCapsLock == ModKey.LCtrl, "file changed");
+                fallback.Save();
+                Check("Automatic save of fallback cannot overwrite unread settings",
+                      Settings.Load().MapCapsLock == ModKey.LCtrl, "saved defaults");
+
+                Check("I/O during XML parsing is not corrupt XML",
+                      Settings.IsReadFailure(new InvalidOperationException("xml", new IOException()))
+                      && Settings.IsReadFailure(new InvalidOperationException("xml", new UnauthorizedAccessException()))
+                      && !Settings.IsReadFailure(new InvalidOperationException("xml", new System.Xml.XmlException())),
+                      "wrong exception classification");
+
+                const string partial = "<Settings>";
+                File.WriteAllText(Settings.FilePath, partial);
+                File.Delete(backup);
+                Directory.CreateDirectory(backup);
+                Settings blocked = Settings.Load();
+                blocked.Save();
+                Check("Failed quarantine prevents automatic overwrite",
+                      blocked.ReadFailed && File.ReadAllText(Settings.FilePath) == partial, "original changed");
+
+                Directory.Delete(backup);
+                File.WriteAllText(backup, "prior");
+                foreach (int code in new[] { 1176, 1177 })
+                {
+                    bool refused = false;
+                    try
+                    {
+                        Settings.ReplaceQuarantine(Settings.FilePath, backup, delegate(string source, string bad, string rollback)
+                        {
+                            if (code == 1177) File.Move(bad, rollback);
+                            else if (rollback == null) File.Delete(bad);
+                            throw new IOException("Replacement refused");
+                        });
+                    }
+                    catch (IOException) { refused = true; }
+                    Check("Failed quarantine replacement preserves both files (" + code + ")",
+                          refused && File.Exists(backup) && File.ReadAllText(backup) == "prior"
+                          && File.ReadAllText(Settings.FilePath) == partial, "lost settings or previous backup");
+                }
+
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                {
+                    Settings locked;
+                    using (File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.None))
+                        locked = Settings.Load();
+                    locked.Save();
+                    Check("A locked quarantine cannot cause settings to be overwritten",
+                          locked.ReadFailed && File.ReadAllText(backup) == "prior"
+                          && File.ReadAllText(Settings.FilePath) == partial, "locked files changed");
+                }
+
+                Settings recovered = Settings.Load();
+                Check("Malformed XML is quarantined when the destination becomes available",
+                      !recovered.ReadFailed && !File.Exists(Settings.FilePath)
+                      && Settings.LoadFailed == backup && File.ReadAllText(backup) == partial,
+                      "quarantine failed");
+            }
+            finally
+            {
+                Settings.LoadFailed = previous;
+                if (Directory.Exists(backup)) Directory.Delete(backup);
+                else File.Delete(backup);
+                File.Delete(Settings.FilePath);
+            }
+        }
+
+        static void InterruptedModifiers()
+        {
+            Settings s = Fresh();
+            s.MapCapsLock = ModKey.LWin;
+            Use(s);
+            Down(Vk.Capital);
+            Engine.HeldProbe = delegate(int key) { return false; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Clear();
+            bool copy = Down(Vk.C); Up(Vk.C);
+            Check("Lost Caps release on resume cannot turn C into Cmd+C",
+                  !copy && Sent() == "", Sent());
+            Up(Vk.Capital);
+
+            Use(s);
+            Down(Vk.Capital);
+            WmApply(s); Clear();
+            bool held = Down(Vk.C); Up(Vk.C); Up(Vk.Capital);
+            Check("Applying settings keeps a held Caps command", held, Sent());
+
+            s.MapCapsLock = ModKey.LCtrl;
+            s.FnSubstitute = ModKey.CapsLock;
+            s.FKeys[1] = "media.play";
+            Use(s);
+            Down(Vk.Capital);
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LControl; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Clear();
+            Down(Vk.F1 + 1); Up(Vk.F1 + 1);
+            Check("Held remapped Fn survives interruption", !Sent().Contains(N(Vk.MediaPlay)), Sent());
+            Up(Vk.Capital);
+
+            s.MapCapsLock = ModKey.LWin;
+            foreach (bool repeated in new[] { false, true })
+            foreach (bool stillHeld in new[] { false, true })
+            {
+                Use(s);
+                Down(Vk.Capital);
+                if (repeated)
+                {
+                    Engine.HeldProbe = delegate(int key) { return key == Vk.LWin; };
+                    try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                }
+                Engine.HeldProbe = delegate(int key) { return stillHeld && key == Vk.LWin; };
+                try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+                Clear();
+                Down(Vk.F1 + 1); Up(Vk.F1 + 1);
+                bool media = Sent().Contains(N(Vk.MediaPlay));
+                Clear();
+                bool command = Down(Vk.C); Up(Vk.C);
+                Up(Vk.Capital);
+                Clear();
+                bool afterUp = Down(Vk.C); Up(Vk.C);
+                Check("Caps as Fn and Win after interruption, repeated=" + repeated + ", held=" + stillHeld,
+                      media != stillHeld && command == stillHeld && !afterUp,
+                      "media=" + media + ", command=" + command + ", after up=" + afterUp);
+            }
+
+            Use(s);
+            Down(Vk.LWin); Down(Vk.Capital);
+            Engine.HeldProbe = delegate(int key) { return key == Vk.LWin; };
+            try { _eng.ReleaseHeld(); _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Up(Vk.Capital);
+            bool physical = Down(Vk.C); Up(Vk.C);
+            Up(Vk.LWin);
+            bool released = Down(Vk.C); Up(Vk.C);
+            Check("Repeated reset retains an independently held Win until its own release",
+                  physical && !released, Sent());
+        }
+
+        static void LostAltGrRelease()
+        {
+            Use(Fresh());
+            Send(Vk.LControl, 0x21D, true, false);
+            Engine.HeldProbe = delegate(int key) { return false; };
+            try { _eng.ReleaseHeld(); } finally { Engine.HeldProbe = null; }
+            Clear();
+            Send(Vk.Clear, 0x59, true, false);
+            Send(Vk.Clear, 0x59, false, false);
+            Check("Reset after missing AltGr release never restores phantom Ctrl",
+                  !PhantomCtrl() && Sent() == "'='v '='^", Sent());
+            Send(Vk.LControl, 0x21D, false, false);
         }
 
         /// <summary>

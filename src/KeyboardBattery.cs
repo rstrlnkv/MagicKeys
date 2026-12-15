@@ -60,13 +60,14 @@ namespace MagicKeys
         /// <summary>Попросить обновление, если сведения устарели, и сразу вернуться.</summary>
         private static void Wake()
         {
+            int generation;
             lock (Sync)
             {
                 if ((DateTime.UtcNow - _stamp) < TimeSpan.FromSeconds(60)) return;
+                if (_asking != 0) return;
+                _asking = 1;
+                generation = _age;
             }
-            // Один спрашивающий за раз: страница строится не по одному разу, а ответа
-            // ждать секунды. Interlocked, а не замок, — Wake зовут из геттера.
-            if (System.Threading.Interlocked.CompareExchange(ref _asking, 1, 0) != 0) return;
 
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
@@ -84,11 +85,28 @@ namespace MagicKeys
                     }
                 }
                 catch (Exception e) { Diag.Log("заряд: не удалось обновить", e); }
-                finally { System.Threading.Interlocked.Exchange(ref _asking, 0); }
+                finally
+                {
+                    // A UI refresh during the old request could not claim the
+                    // worker. Release it first, then coalesce invalidations.
+                    bool retry;
+                    lock (Sync)
+                    {
+                        _asking = 0;
+                        retry = generation != _age;
+                    }
+                    if (retry) Wake();
+                }
             });
         }
 
-        /// <summary>Сколько раз забывали. По нему видно, не устарел ли идущий запрос.</summary>
+        internal static void SourceChanged()
+        {
+            Invalidate();
+            Action h = Updated;
+            if (h != null) h();
+        }
+
         private static int _age;
         /// <summary>Сколько опросов было к тому мигу, когда ответ забыли.</summary>
         private static int _scanMark;

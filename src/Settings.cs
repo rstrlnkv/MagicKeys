@@ -426,33 +426,76 @@ namespace MagicKeys
 
         public static string FilePath { get { return Path.Combine(Folder, "settings.xml"); } }
 
+        // The temporary file and the quarantine path are shared by all snapshots.
+        private static readonly object FileSync = new object();
+
         public static Settings Load()
         {
+            lock (FileSync) return LoadLocked();
+        }
+
+        // XmlSerializer can wrap a failed stream read in InvalidOperationException.
+        internal static bool IsReadFailure(Exception error)
+        {
+            for (Exception cause = error; cause != null; cause = cause.InnerException)
+                if (cause is IOException || cause is UnauthorizedAccessException
+                    || cause is System.Security.SecurityException) return true;
+            return false;
+        }
+
+        // A failed Windows replacement can already have moved the previous .bad file.
+        // Keep a sibling backup until the new quarantine is in place.
+        internal static void ReplaceQuarantine(string source, string bad, Action<string, string, string> replace)
+        {
+            string rollback = bad + ".rollback-" + Guid.NewGuid().ToString("N");
+            try { replace(source, bad, rollback); }
+            catch
+            {
+                // File.Move never overwrites a destination created by a concurrent writer.
+                // If restoration fails, leave the rollback file for recovery.
+                if (File.Exists(rollback) && !File.Exists(bad)) File.Move(rollback, bad);
+                throw;
+            }
+            try { File.Delete(rollback); }
+            catch (Exception e) { Diag.Log("Could not remove the previous quarantine backup", e); }
+        }
+
+        private static Settings LoadLocked()
+        {
+            bool opened = false;
             try
             {
-                if (File.Exists(FilePath))
+                using (FileStream fs = File.OpenRead(FilePath))
                 {
-                    using (FileStream fs = File.OpenRead(FilePath))
-                    {
-                        var s = (Settings)new XmlSerializer(typeof(Settings)).Deserialize(fs);
-                        s.Normalize();
-                        return s;
-                    }
+                    opened = true;
+                    var s = (Settings)new XmlSerializer(typeof(Settings)).Deserialize(fs);
+                    s.Normalize();
+                    return s;
                 }
             }
             catch (Exception e)
             {
+                if (!opened && (e is FileNotFoundException || e is DirectoryNotFoundException))
+                    return new Settings();
                 // Молча подсунуть заводские и затереть файл первой же галочкой — значит
                 // потерять настройки без единого слова. Испорченное откладываем рядом:
                 // разобрать его потом можно, а восстановить из ниоткуда — нет.
                 Diag.Log("файл настроек не прочитался", e);
+                // Contention or denied access does not imply corrupt XML.
+                if (IsReadFailure(e))
+                    return new Settings { ReadFailed = true };
                 try
                 {
                     string bad = FilePath + ".bad";
-                    if (File.Exists(bad)) File.Delete(bad);
-                    if (File.Exists(FilePath)) { File.Move(FilePath, bad); LoadFailed = bad; }
+                    if (File.Exists(bad)) ReplaceQuarantine(FilePath, bad, File.Replace);
+                    else File.Move(FilePath, bad);
+                    LoadFailed = bad;
                 }
-                catch { }
+                catch (Exception failure)
+                {
+                    Diag.Log("не удалось отложить файл настроек", failure);
+                    return new Settings { ReadFailed = true };
+                }
             }
             return new Settings();
         }
@@ -464,7 +507,16 @@ namespace MagicKeys
         /// </summary>
         public static string LoadFailed;
 
+        internal bool ReadFailed { get; private set; }
+
         public void Save()
+        {
+            // Model discovery may auto-save before the user opens the window.
+            if (ReadFailed) return;
+            lock (FileSync) SaveLocked();
+        }
+
+        private void SaveLocked()
         {
             try
             {

@@ -1,5 +1,6 @@
 *.cmd text eol=crlf
 src/ReleasePolicy.cs text eol=lf
 src/UpdateSession.cs text eol=lf
+src/MigrationStartup.cs text eol=lf
 tests/DeliveryTests.cs text eol=lf
 installer/inno/* text eol=lf

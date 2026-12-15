@@ -81,6 +81,16 @@ class Candidate(unittest.TestCase):
         self.assertLess(source.index('if String(Ticket) <> Attempt then Exit'),
                         source.index('RenameFile(Prepared, SelectedDir)'))
 
+    @unittest.skipUnless(os.name == 'nt', 'requires Windows PowerShell')
+    def test_first_copy_quarantine(self):
+        # The CI driver may run in PowerShell 7. Let Windows PowerShell
+        # discover its own built-in modules, including Get-FileHash.
+        env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
+        for product in c.FAMILY:
+            subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
+                            str(c.HERE/'TestPartial.ps1'), str(c.HERE/'Migration.ps1'),
+                            product, str(self.root/product)], check=True, timeout=60, env=env)
+
     def test_reserved_identity(self):
         plan, _ = self.fixture('MagicKeys', 'DEV')
         c.validate('MagicKeys', plan)

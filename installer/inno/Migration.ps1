@@ -7,17 +7,20 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestHash,
     [Parameter(Mandatory)][ValidateSet('Start','Resume','Supervise')][string]$Action,
     [string]$Bundle,
-    [switch]$Consent
+    [switch]$Consent,
+    [switch]$Automatic
 )
 $ErrorActionPreference = 'Stop'
 if ($Attempt -cnotmatch '\A[0-9a-f]{32}\z' -or $ManifestHash -notmatch '\A[0-9a-f]{64}\z') {
     throw 'Invalid recovery identity'
 }
+$ManifestHash = $ManifestHash.ToUpperInvariant()
 Set-StrictMode -Version Latest
-if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-    $env:RUNNER_OS -cne 'Windows' -or ![Environment]::Is64BitProcess -or
+$hosted = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows'
+if ((!$hosted -and !$Automatic) -or ($Automatic -and $Action -ne 'Resume') -or
+    ![Environment]::Is64BitProcess -or
     !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Disposable hosted Windows administrator required' }
+        [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Hosted migration or authorized sign-in recovery required' }
 if ($Action -ne 'Resume' -and (!$Consent -or !$Bundle)) { throw 'Explicit consent and verified bundle required' }
 
 $root = [Environment]::GetFolderPath('ProgramFiles')
@@ -37,6 +40,26 @@ $family = if ($Product -eq 'MagicKeys') { '{A32F9840-B221-44E1-85E5-02D76E790FA2
 $key = "Software\$Product"
 $arp = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product.Inno_is1"
 $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+$autoImage = Join-Path $txn 'Recover.exe'
+$autoScript = Join-Path $txn 'Migration.ps1'
+$pending = Join-Path $txn 'auto.pending'
+$once = 'Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$value = "$Product.Migration.$Attempt"
+$command = '"{0}" --recover-migration {1} {2}' -f $autoImage,$Attempt,$ManifestHash
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$binding = "$identity|$Attempt|$ManifestHash"
+if ($Automatic) {
+    # Only the protected updater copy can resume outside the original job.
+    if ($PSCommandPath -ine $autoScript) { throw 'Unexpected recovery location' }
+    foreach ($item in $homeDir,$txn,$autoImage,$autoScript,$pending) {
+        if ((Get-Item -Force -LiteralPath $item).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked recovery path' }
+    }
+    $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+    if ((Get-Process -Id $parentId).Path -ine $autoImage -or [IO.File]::ReadAllText($pending) -cne $binding) {
+        throw 'Unexpected recovery process or account'
+    }
+}
+
 # Never replay Start. A new process reconciles actual installation state.
 if ($Action -eq 'Supervise') {
     if (Test-Path $txn) { throw 'Attempt already exists' }
@@ -163,6 +186,41 @@ function Get-Shortcut {
     if ((New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -ne $exe) { throw 'Unrelated shortcut' }
     return $true
 }
+function Arm-Updater {
+    Assert-Package $exe $plan.oldExe $plan.legacy
+    [IO.File]::Copy($exe,$autoImage,$false)
+    [IO.File]::Copy($PSCommandPath,$autoScript,$false)
+    Assert-Plain $autoImage
+    Assert-Plain $autoScript
+    $locked = [IO.File]::OpenRead($autoImage)
+    try {
+        Assert-Package $autoImage $plan.oldExe $plan.legacy
+        $proc = Start-Process -FilePath $autoImage -ArgumentList "--arm-migration $Attempt $ManifestHash" -Wait -PassThru
+        if ($proc.ExitCode -ne 0) { throw "Updater registration failed $($proc.ExitCode)" }
+    } finally { $locked.Dispose() }
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once)
+    try {
+        if (!$k -or $k.GetValue($value) -cne $command -or [IO.File]::ReadAllText($pending) -cne $binding) {
+            throw 'Missing one-shot updater entry'
+        }
+    } finally { if ($k) { $k.Dispose() } }
+    Write-Host 'TRACE updater armed for sign-in'
+}
+function Disarm-Updater {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($once,$true)
+    if ($k) {
+        try {
+            if ($k.GetValue($value) -ceq $command) {
+                $k.DeleteValue($value,$false)
+                $k.Flush()
+            }
+        } finally { $k.Dispose() }
+    }
+    if (Test-Path -LiteralPath $pending) {
+        Assert-Plain $pending
+        if ([IO.File]::ReadAllText($pending) -ceq $binding) { [IO.File]::Delete($pending) }
+    }
+}
 function Save-State([string]$Phase) {
     $record = @{attempt=$Attempt; manifest=$ManifestHash; phase=$Phase; shortcut=$shortcut; settings=$profileHash; bridgeTree=$bridgeTree}
     $temp = Join-Path $txn ([guid]::NewGuid().ToString('N'))
@@ -174,6 +232,7 @@ function Save-State([string]$Phase) {
     } finally { $stream.Dispose() }
     if (Test-Path $journal) { [IO.File]::Replace($temp,$journal,"$temp.previous") }
     else { [IO.File]::Move($temp,$journal) }
+    if ($Phase -in 'complete','restored') { Disarm-Updater }
     Write-Host "TRACE migration $Product $Phase"
 }
 function Assert-Settings {
@@ -194,7 +253,7 @@ function Assert-Installed([string]$Kind) {
         }
     }
 }
-function Assert-Partial([string]$Path) {
+function Assert-Partial([string]$Path,[switch]$Quarantine) {
     Assert-Plain $Path
     $proof = Join-Path $Path '.migration-id'
     Assert-Plain $proof
@@ -202,7 +261,28 @@ function Assert-Partial([string]$Path) {
     $allowed = @('.migration-id|' + (Get-Digest $proof))
     foreach ($item in $plan.files) { $allowed += "$($item.name)|$($item.hash)" }
     if ($Product -eq 'MagicKeys') { $allowed += 'layouts/' }
-    foreach ($line in (Get-Inventory $Path)) {
+    $entries = @(Get-Inventory $Path)
+    # NTFS may persist the allocated length before any file data. Quarantine
+    # only a completely blank image of the authenticated length at the first
+    # copy boundary. Never count this file as installed or run it.
+    if ($Quarantine -and !($entries -cmatch '^README\.md\|') -and
+        !($entries -cmatch '^(MANUAL\.md|LICENSE\.txt|layouts/)')) {
+        $target = $plan.files | Where-Object { $_.name -ceq "$Product.exe" }
+        $image = Join-Path $Path "$Product.exe"
+        if ($target.PSObject.Properties['size'] -and ($target.size -is [int] -or $target.size -is [long]) -and
+            $target.size -gt 0 -and $target.size -le 64MB -and (Test-Path -LiteralPath $image -PathType Leaf) -and
+            (Get-Item -LiteralPath $image).Length -eq $target.size) {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $blank = [BitConverter]::ToString($sha.ComputeHash([byte[]]::new([int]$target.size))).Replace('-','') }
+            finally { $sha.Dispose() }
+            $zeroEntry = "$Product.exe|$blank"
+            if ($zeroEntry -cin $entries) {
+                $allowed += $zeroEntry
+                Write-Host 'TRACE preserving blank first-copy image in quarantine'
+            }
+        }
+    }
+    foreach ($line in $entries) {
         if ($line -cnotin $allowed -and $line -cnotmatch '^unins000\.(dat|exe|msg)\|[0-9A-F]{64}$') { throw 'Unexpected partial file' }
     }
 }
@@ -242,14 +322,15 @@ function Resolve-Transaction([string]$Phase) {
     if ($owner -notin 'mixed','registered-only','none') { throw 'Unsafe rollback state' }
     if ((Get-Shortcut) -and (!$shortcut -or $owner -eq 'none')) { throw 'Unexpected shortcut' }
     Assert-Package $cache $plan.msi $plan.legacy
+    $canQuarantine = $owner -eq 'none' -and $recoverable
     if (Test-Path $app) {
         if ($Phase -notin 'installing','failed' -or (Test-Path $partial)) { throw 'Unowned installation directory' }
-        Assert-Partial $app
+        Assert-Partial $app -Quarantine:$canQuarantine
         [IO.Directory]::Move($app,$partial)
     }
     # Revalidate quarantined bytes even when resuming after the move. A
     # missing application directory alone never authorizes registered repair.
-    if (Test-Path $partial) { Assert-Partial $partial }
+    if (Test-Path $partial) { Assert-Partial $partial -Quarantine:$canQuarantine }
     elseif ($owner -eq 'registered-only') {
         # A rolled back directory rename can leave the flushed ticket in place.
         Assert-Partial $prepared
@@ -348,6 +429,7 @@ try {
     if ((Get-Digest $manifest) -ne $ManifestHash) { throw 'Manifest digest mismatch' }
     $plan = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
     Assert-Manifest
+    if ($Automatic) { Assert-Package $autoImage $plan.oldExe $plan.legacy }
     Assert-Package $cache $plan.msi $plan.legacy
     Assert-Database
     if ($Action -eq 'Resume') {
@@ -361,6 +443,7 @@ try {
         if ($bridgeTree -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid bridge inventory' }
         if ($saved.phase -in 'complete','restored') {
             if ($saved.phase -eq 'complete') { Assert-Installed inno } else { Assert-Installed bridge }
+            Disarm-Updater
             Write-Host "TRACE already $($saved.phase)"
             return
         }
@@ -389,6 +472,7 @@ try {
     } finally { $stream.Dispose() }
     Save-State 'detaching'
     try {
+        Arm-Updater
         Sync-Transaction
         Assert-Installed bridge
         Invoke-Bridge x

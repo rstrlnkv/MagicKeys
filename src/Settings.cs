@@ -443,23 +443,6 @@ namespace MagicKeys
             return false;
         }
 
-        // A failed Windows replacement can already have moved the previous .bad file.
-        // Keep a sibling backup until the new quarantine is in place.
-        internal static void ReplaceQuarantine(string source, string bad, Action<string, string, string> replace)
-        {
-            string rollback = bad + ".rollback-" + Guid.NewGuid().ToString("N");
-            try { replace(source, bad, rollback); }
-            catch
-            {
-                // File.Move never overwrites a destination created by a concurrent writer.
-                // If restoration fails, leave the rollback file for recovery.
-                if (File.Exists(rollback) && !File.Exists(bad)) File.Move(rollback, bad);
-                throw;
-            }
-            try { File.Delete(rollback); }
-            catch (Exception e) { Diag.Log("Could not remove the previous quarantine backup", e); }
-        }
-
         private static Settings LoadLocked()
         {
             bool opened = false;
@@ -487,8 +470,10 @@ namespace MagicKeys
                 try
                 {
                     string bad = FilePath + ".bad";
-                    if (File.Exists(bad)) ReplaceQuarantine(FilePath, bad, File.Replace);
-                    else File.Move(FilePath, bad);
+                    // Preserve earlier quarantines, even when the previous file is locked.
+                    // Move without overwrite so a concurrent destination also stays intact.
+                    if (File.Exists(bad)) bad += "-" + Guid.NewGuid().ToString("N");
+                    File.Move(FilePath, bad);
                     LoadFailed = bad;
                 }
                 catch (Exception failure)

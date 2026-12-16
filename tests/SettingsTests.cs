@@ -2107,41 +2107,41 @@ namespace MagicKeys
                       blocked.ReadFailed && File.ReadAllText(Settings.FilePath) == partial, "original changed");
 
                 Directory.Delete(backup);
-                File.WriteAllText(backup, "prior");
-                foreach (int code in new[] { 1176, 1177 })
+                var kept = new List<string>();
+                try
                 {
-                    bool refused = false;
-                    try
+                    foreach (bool locked in new[] { false, true })
                     {
-                        Settings.ReplaceQuarantine(Settings.FilePath, backup, delegate(string source, string bad, string rollback)
+                        File.WriteAllText(backup, "prior");
+                        string damaged = locked ? "<Settings><Enabled>" : partial;
+                        File.WriteAllText(Settings.FilePath, damaged);
+                        Settings.LoadFailed = null;
+                        string saved;
+                        Settings recovered;
+                        using (FileStream held = locked
+                            ? File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.None) : null)
                         {
-                            if (code == 1177) File.Move(bad, rollback);
-                            else if (rollback == null) File.Delete(bad);
-                            throw new IOException("Replacement refused");
-                        });
+                            recovered = Settings.Load();
+                            saved = Settings.LoadFailed;
+                            if (saved != null && saved.StartsWith(backup + "-", StringComparison.Ordinal))
+                                kept.Add(saved);
+                            recovered.Save();
+                        }
+                        Check("Separate quarantine preserves previous backup, locked=" + locked,
+                              !recovered.ReadFailed && saved != null && saved != backup
+                              && File.ReadAllText(backup) == "prior" && File.ReadAllText(saved) == damaged
+                              && File.Exists(Settings.FilePath) && !Settings.Load().ReadFailed,
+                              "previous backup or damaged settings changed");
                     }
-                    catch (IOException) { refused = true; }
-                    Check("Failed quarantine replacement preserves both files (" + code + ")",
-                          refused && File.Exists(backup) && File.ReadAllText(backup) == "prior"
-                          && File.ReadAllText(Settings.FilePath) == partial, "lost settings or previous backup");
+                    Check("Repeated quarantine keeps distinct copies",
+                          kept.Count == 2 && kept[0] != kept[1]
+                          && File.ReadAllText(kept[0]) == partial
+                          && File.ReadAllText(kept[1]) == "<Settings><Enabled>", "quarantine reused");
                 }
-
-                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                finally
                 {
-                    Settings locked;
-                    using (File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.None))
-                        locked = Settings.Load();
-                    locked.Save();
-                    Check("A locked quarantine cannot cause settings to be overwritten",
-                          locked.ReadFailed && File.ReadAllText(backup) == "prior"
-                          && File.ReadAllText(Settings.FilePath) == partial, "locked files changed");
+                    foreach (string file in kept) File.Delete(file);
                 }
-
-                Settings recovered = Settings.Load();
-                Check("Malformed XML is quarantined when the destination becomes available",
-                      !recovered.ReadFailed && !File.Exists(Settings.FilePath)
-                      && Settings.LoadFailed == backup && File.ReadAllText(backup) == partial,
-                      "quarantine failed");
             }
             finally
             {

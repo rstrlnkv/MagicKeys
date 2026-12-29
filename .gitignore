@@ -20,7 +20,9 @@ drivers/
 /tools/preview.png
 MagicKeys.Tests.exe
 MagicKeys.WindowTests.exe
-# corecrew: internal Claude files and secrets stay out of this repo
+# Local workspace files and secrets
+/.local/
+.DS_Store
 CLAUDE.md
 CLAUDE.local.md
 AGENTS.md

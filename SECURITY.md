@@ -2,24 +2,18 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes. A fix ships as the next version, through the app's
-own update check.
-
-| Version | Supported |
-|---|---|
-| 0.2.x (latest) | yes |
-| older | no |
+Security fixes cover the latest Stable release of MagicKeys. If there is no
+Stable release, the latest published Dev build is supported. See the
+[release history](https://github.com/rstrlnkv/MagicKeys/releases).
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: open the repository's **Security** tab and choose
-**Report a vulnerability** ([direct link](https://github.com/rstrlnkv/MagicKeys/security/advisories/new)).
-Please do not open a public issue for a security problem.
-
-Say what is affected, how to reproduce it and which version you ran. You get an answer in the
-advisory thread; the fix and the advisory are published together.
+[Report a vulnerability privately](https://github.com/rstrlnkv/MagicKeys/security/advisories/new)
+through GitHub. Include the affected version and channel, the impact and
+steps to reproduce the problem. Remove credentials and personal information
+from examples. Keep security reports out of public issues.
 
 ## Scope
 
-Of most interest: the keyboard hook, the update check and installer signature check, and the
-download, unpacking and installation of Apple's driver and of 7-Zip.
+Reports about the keyboard hook, update and installer verification, and
+the download or installation of Apple drivers and 7-Zip are especially useful.

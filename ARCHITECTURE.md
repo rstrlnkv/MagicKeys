@@ -1,7 +1,7 @@
 # Architecture
 
 A bird's-eye view for people who want to read or change the code. Build commands are in the
-[README](README.md#build-from-source).
+[README](README.md#build-and-test).
 
 ## Shape
 
@@ -33,8 +33,11 @@ compiled XAML: markup is kept as strings and parsed at runtime with `XamlReader.
 - A layout replaces only the levels that differ from Microsoft's layout for the same language
   (the `diff` attribute); everything else passes through untouched.
 - The action list is closed: nothing typed by the user is ever run.
-- An update installs only an MSI signed by the one pinned certificate thumbprint.
-- The build number is the commit count; the version lives in `src/BuildInfo.cs`.
+- The MSI check uses the pinned signer. A successor requires an enrolled
+  certificate and a successful Windows trust check. The successor pin is empty.
+- `src/BuildInfo.cs` defines the version. Local builds use the Git count
+  when available. With `MAGICKEYS_BUILD_METADATA`, `tools/BuildMetadata.cs`
+  validates the release reservation and source before generating the build number.
 
 ## Boundaries
 
